@@ -23,31 +23,23 @@
 Linux / macOS：
 
 ```bash
-curl -fsSL https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Astrhub/astrbot-mcp-go/main/install.sh | bash
 ```
 
 Windows PowerShell：
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod "https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.ps1")))
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/Astrhub/astrbot-mcp-go/main/install.ps1")))
 ```
 
-首次安装会依次询问语言、安装目录、是否配置环境变量以及是否注册全局命令，默认不配置环境变量。无人值守模式使用 `--yes`（PowerShell 使用 `-Yes`）：默认不配置环境变量，并创建全局 `astrbot-mcp` 命令；`--register none` 可明确跳过，`--configure` 可开启环境配置。Bash 默认在 `~/.local/bin` 创建链接，Windows 在用户 `WindowsApps` 目录创建 `astrbot-mcp.cmd`。已有同名命令只报告冲突，不覆盖。
-
-```bash
-curl -fsSL https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.sh | bash -s -- --yes
-```
-
-```powershell
-& ([scriptblock]::Create((Invoke-RestMethod "https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.ps1"))) -Yes
-```
+默认无交互并安装最新 Release：Linux/macOS 安装到 `XDG_BIN_HOME` 或 `~/.local/bin`，Windows 安装到 `$HOME\.local\bin` 并更新用户 PATH。已有安装复用 CLI `upgrade`。环境配置默认关闭，需要时使用 `--configure`（PowerShell 使用 `-Configure`）。
 
 也可以从 [GitHub Releases](https://github.com/Astrhub/astrbot-mcp-go/releases) 下载对应平台压缩包，或在本地构建：
 ```bash
 go build -o astrbot-mcp ./cmd/astrbot-mcp
 ```
 
-Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看。所有发布包、安装脚本和 SHA256 校验文件均带对应 tag。
+Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看。发布包和 SHA256 校验文件均带对应 tag，安装脚本只保留在源码仓库。
 初始化全局或项目根目录 `.astrbot-mcp/`（自动生成安全 `.gitignore` 与可直接粘贴的 MCP 客户端配置片段）：
 
 ```bash

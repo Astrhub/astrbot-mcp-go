@@ -53,8 +53,6 @@
 | Windows | AMD64 | `astrbot-mcp_{{TAG}}_windows_amd64.zip` |
 | Windows | ARM64 | `astrbot-mcp_{{TAG}}_windows_arm64.zip` |
 
-安装脚本：`astrbot-mcp_{{TAG}}_install.sh`（Linux/macOS）和 `astrbot-mcp_{{TAG}}_install.ps1`（Windows）。
-永久安装地址：`https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.sh` 和 `https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.ps1`。
 
 SHA256 校验文件：`astrbot-mcp_{{TAG}}_SHA256SUMS.txt`
 
