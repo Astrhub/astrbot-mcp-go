@@ -50,11 +50,10 @@
 | Linux | ARM64 | `astrbot-mcp_{{TAG}}_linux_arm64.tar.gz` |
 | macOS | AMD64 | `astrbot-mcp_{{TAG}}_darwin_amd64.tar.gz` |
 | macOS | ARM64 | `astrbot-mcp_{{TAG}}_darwin_arm64.tar.gz` |
-| Windows | AMD64 | `astrbot-mcp_{{TAG}}_windows_amd64.zip` |
-| Windows | ARM64 | `astrbot-mcp_{{TAG}}_windows_arm64.zip` |
+| Windows | AMD64 | `astrbot-mcp_{{TAG}}_windows_amd64.exe` |
+| Windows | ARM64 | `astrbot-mcp_{{TAG}}_windows_arm64.exe` |
 
-
-SHA256 校验文件：`astrbot-mcp_{{TAG}}_SHA256SUMS.txt`
+各文件 SHA256 由 GitHub Release Asset `digest` 提供，安装脚本与 `astrbot-mcp upgrade` 自动校验。
 
 预编译程序无需安装 Go 或其他运行时。源码构建要求见 `go.mod`。
 

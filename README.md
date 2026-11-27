@@ -39,7 +39,7 @@ Windows PowerShell：
 go build -o astrbot-mcp ./cmd/astrbot-mcp
 ```
 
-Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看。发布包和 SHA256 校验文件均带对应 tag，安装脚本只保留在源码仓库。
+Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看。所有发布产物均带对应 tag（Windows 直接提供 `.exe`），SHA256 直接读取 GitHub Release Asset `digest`。
 初始化全局或项目根目录 `.astrbot-mcp/`（自动生成安全 `.gitignore` 与可直接粘贴的 MCP 客户端配置片段）：
 
 ```bash
