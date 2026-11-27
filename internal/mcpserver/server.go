@@ -17,6 +17,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/config"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
+	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
 	"github.com/Astrhub/astrbot-mcp-go/internal/tools"
@@ -29,22 +30,25 @@ type ConnectionMode string
 const (
 	ConnNone    ConnectionMode = "none"
 	ConnManaged ConnectionMode = "managed"
+	ConnHosted  ConnectionMode = "hosted"
 	ConnAttach  ConnectionMode = "attach"
 )
 
 // Runtime coordinates configuration, auth, managed subprocess supervision, and tool dispatch.
 type Runtime struct {
-	Version    string
-	Config     config.Config
-	Gate       *capability.Gate
-	Auth       *auth.Manager
-	Client     *client.Client
-	Supervisor *supervisor.Supervisor
-	OpenAPI    *openapi.Store
-	Catalog    *engine.Catalog
+	Version      string
+	Config       config.Config
+	Gate         *capability.Gate
+	Auth         *auth.Manager
+	Client       *client.Client
+	Supervisor   *supervisor.Supervisor
+	OpenAPI      *openapi.Store
+	Catalog      *engine.Catalog
+	HostRegistry *hostd.Registry
 
-	mu       sync.Mutex
-	connMode ConnectionMode
+	mu         sync.Mutex
+	hostClient *hostd.Client
+	connMode   ConnectionMode
 }
 
 // NewRuntime initializes all runtime components from the resolved configuration.
@@ -61,29 +65,37 @@ func NewRuntime(cfg config.Config, version string) (*Runtime, error) {
 	cat := engine.NewCatalog()
 
 	rt := &Runtime{
-		Version:    version,
-		Config:     cfg,
-		Gate:       gate,
-		Auth:       authMgr,
-		Client:     apiClient,
-		Supervisor: sup,
-		OpenAPI:    oaStore,
-		Catalog:    cat,
-		connMode:   ConnNone,
+		Version:      version,
+		Config:       cfg,
+		Gate:         gate,
+		Auth:         authMgr,
+		Client:       apiClient,
+		Supervisor:   sup,
+		OpenAPI:      oaStore,
+		Catalog:      cat,
+		HostRegistry: hostd.NewRegistry(cfg.HostRegistryDirs...),
+		connMode:     ConnNone,
 	}
 
 	tools.RegisterAll(cat, &tools.Deps{
-		Config:     &rt.Config,
-		Gate:       rt.Gate,
-		Client:     rt.Client,
-		Supervisor: rt.Supervisor,
-		OpenAPI:    rt.OpenAPI,
+		Config:       &rt.Config,
+		Gate:         rt.Gate,
+		Client:       rt.Client,
+		Supervisor:   rt.Supervisor,
+		OpenAPI:      rt.OpenAPI,
+		HostedOutput: rt.hostedOutput,
 	})
 	return rt, nil
 }
 
 // MaybeEagerStart executes eager auto-start or auto-connect policies at server startup.
 func (r *Runtime) MaybeEagerStart(ctx context.Context) error {
+	if r.Config.AutoConnect == "eager" {
+		_, connected, err := r.tryConnectHosted(ctx, map[string]any{})
+		if connected || err != nil {
+			return err
+		}
+	}
 	if r.Config.AutoStart == "eager" && r.Config.HasManagedTarget() {
 		_, err := r.StartManaged(ctx, map[string]any{})
 		return err
@@ -95,7 +107,7 @@ func (r *Runtime) MaybeEagerStart(ctx context.Context) error {
 	return nil
 }
 
-// Close terminates any managed AstrBot child process cleanly.
+// Close terminates a session-scoped Managed child and leaves hosted daemons running.
 func (r *Runtime) Close(ctx context.Context) error {
 	if r.Supervisor != nil {
 		return r.Supervisor.Stop(ctx)
@@ -168,6 +180,8 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			"astrbot_root":        map[string]any{"type": "string", "description": "Optional ASTRBOT_ROOT data directory override for isolated debugging."},
 			"webui_dir":           map[string]any{"type": "string", "description": "Optional ASTRBOT_WEBUI_DIR override."},
 			"startup_timeout_sec": map[string]any{"type": "integer", "description": "Readiness timeout in seconds (default 90)."},
+			"persist":             map[string]any{"type": "boolean", "description": "Run in a detached host daemon that survives MCP session exit (default false)."},
+			"host_name":           map[string]any{"type": "string", "description": "Optional friendly name used to rediscover this hosted instance."},
 			"capability_mode":     map[string]any{"type": "string", "enum": []string{"audit", "dev", "full"}, "description": "Optional runtime capability mode to switch to after startup."},
 		}, nil),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -181,10 +195,13 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 
 	srv.AddTool(&mcp.Tool{
 		Name:        "connect_astrbot",
-		Description: "Connect to an existing local or remote AstrBot instance via Dashboard username/password (with optional TOTP), pre-issued JWT, or fallback API Key (接入已有 AstrBot 实例).",
+		Description: "Connect to a persistent hosted AstrBot or an existing local/remote instance via Dashboard JWT, username/password with optional TOTP, or API Key (接入已有 AstrBot 实例).",
 		Annotations: safeWrite,
 		InputSchema: engine.ObjectSchema(map[string]any{
 			"url":             map[string]any{"type": "string", "description": "Target AstrBot base URL (defaults to ASTRBOT_URL or http://127.0.0.1:6185)."},
+			"host_id":         map[string]any{"type": "string", "description": "Hosted instance ID or unique ID prefix; selects hosted mode without an Attach URL."},
+			"host_name":       map[string]any{"type": "string", "description": "Hosted instance friendly name; selects hosted mode without an Attach URL."},
+			"dir":             map[string]any{"type": "string", "description": "Select a hosted instance by its AstrBot source or data directory."},
 			"username":        map[string]any{"type": "string", "description": "Dashboard username."},
 			"password":        map[string]any{"type": "string", "description": "Dashboard plaintext password."},
 			"totp_secret":     map[string]any{"type": "string", "description": "Optional Base32 TOTP secret for automatic 2FA codes."},
@@ -198,7 +215,7 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 		if err != nil {
 			return errorResult(err), nil
 		}
-		out, err := r.ConnectAttach(ctx, args)
+		out, err := r.Connect(ctx, args)
 		return resultOrError(out, err), nil
 	})
 
@@ -206,15 +223,21 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 		Name:        "stop_astrbot",
 		Description: "Stop the managed AstrBot subprocess or disconnect the current Attach session (停止受管进程或断开当前连接).",
 		Annotations: safeWrite,
-		InputSchema: engine.ObjectSchema(nil, nil),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		out, err := r.Stop(ctx)
+		InputSchema: engine.ObjectSchema(map[string]any{
+			"shutdown_host": map[string]any{"type": "boolean", "description": "In hosted mode, also stop the persistent host daemon (default false)."},
+		}, nil),
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args, err := decodeArgs(req)
+		if err != nil {
+			return errorResult(err), nil
+		}
+		out, err := r.Stop(ctx, args)
 		return resultOrError(out, err), nil
 	})
 
 	srv.AddTool(&mcp.Tool{
 		Name:        "restart_astrbot",
-		Description: "Restart AstrBot: stops and re-launches in Managed mode, or triggers /api/v1/system/restart and waits for readiness in Attach mode (重启 AstrBot 实例，需 dev 档位).",
+		Description: "Restart AstrBot in Managed, hosted, or Attach mode and wait for readiness (重启 AstrBot 实例，需 dev 档位).",
 		Annotations: safeWrite,
 		InputSchema: engine.ObjectSchema(map[string]any{
 			"timeout_sec": map[string]any{"type": "integer", "description": "Maximum seconds to wait for restart readiness (default 90)."},
@@ -367,6 +390,9 @@ func (r *Runtime) StartManaged(ctx context.Context, args map[string]any) (any, e
 		opts.Port = engine.ArgInt(args, "port", r.Config.Port)
 	}
 
+	if engine.ArgBool(args, "persist", false) {
+		return r.startHosted(ctx, args, opts)
+	}
 	started, err := r.Supervisor.Start(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -452,13 +478,24 @@ func (r *Runtime) ConnectAttach(ctx context.Context, args map[string]any) (any, 
 	}, nil
 }
 
-// Stop terminates a managed instance or detaches from an external instance.
-func (r *Runtime) Stop(ctx context.Context) (any, error) {
+// Stop terminates a Managed or hosted instance, or detaches from an external instance.
+func (r *Runtime) Stop(ctx context.Context, args map[string]any) (any, error) {
 	r.mu.Lock()
 	prev := r.connMode
+	hostClient := r.hostClient
 	r.mu.Unlock()
 
-	var stoppedManaged bool
+	var stoppedManaged, stoppedHosted bool
+	shutdownHost := engine.ArgBool(args, "shutdown_host", false)
+	if prev == ConnHosted {
+		if hostClient == nil {
+			return nil, fmt.Errorf("hosted connection has no host client")
+		}
+		if err := hostClient.Stop(ctx, shutdownHost); err != nil {
+			return nil, err
+		}
+		stoppedHosted = true
+	}
 	if r.Supervisor != nil && r.Supervisor.Status().Running {
 		if err := r.Supervisor.Stop(ctx); err != nil {
 			return nil, err
@@ -469,17 +506,20 @@ func (r *Runtime) Stop(ctx context.Context) (any, error) {
 	r.Auth.Reset()
 	r.Client.SetBaseURL("")
 	r.mu.Lock()
+	r.hostClient = nil
 	r.connMode = ConnNone
 	r.mu.Unlock()
 
 	return map[string]any{
 		"previous_mode":   prev,
 		"stopped_managed": stoppedManaged,
+		"stopped_hosted":  stoppedHosted,
+		"shutdown_host":   shutdownHost,
 		"connection_mode": ConnNone,
 	}, nil
 }
 
-// Restart restarts AstrBot in Managed or Attach mode (requires dev capability).
+// Restart restarts AstrBot in Managed, hosted, or Attach mode (requires dev capability).
 func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error) {
 	if err := r.Gate.Require(capability.ModeDev, "restart_astrbot"); err != nil {
 		return nil, err
@@ -490,7 +530,14 @@ func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error)
 
 	r.mu.Lock()
 	mode := r.connMode
+	hostClient := r.hostClient
 	r.mu.Unlock()
+	if mode == ConnHosted {
+		if hostClient == nil {
+			return nil, fmt.Errorf("hosted connection has no host client")
+		}
+		return r.restartHosted(ctx, hostClient)
+	}
 
 	if mode == ConnManaged {
 		restarted, err := r.Supervisor.Restart(ctx)
@@ -537,10 +584,26 @@ func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error)
 	return nil, fmt.Errorf("timed out after %s waiting for remote AstrBot restart", timeout)
 }
 
+func (r *Runtime) hostedOutput(ctx context.Context, lines int, stream string) (*hostd.OutputResponse, error) {
+	r.mu.Lock()
+	mode := r.connMode
+	client := r.hostClient
+	r.mu.Unlock()
+	if mode != ConnHosted || client == nil {
+		return nil, nil
+	}
+	out, err := client.Output(ctx, lines, stream)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // InstanceStatus returns the full non-sensitive operational status snapshot.
 func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[string]any {
 	r.mu.Lock()
 	mode := r.connMode
+	hostClient := r.hostClient
 	r.mu.Unlock()
 
 	status := map[string]any{
@@ -563,6 +626,18 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 		"managed_process": r.Supervisor.Status(),
 	}
 
+	if mode == ConnHosted && hostClient != nil {
+		hostCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		hostStatus, err := hostClient.Status(hostCtx)
+		cancel()
+		if err != nil {
+			status["hosted_error"] = err.Error()
+		} else {
+			status["hosted_host"] = hostStatus
+			status["hosted_process"] = hostStatus.Process
+		}
+	}
+
 	if r.Client.BaseURL() != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -578,8 +653,15 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 		}
 	}
 
-	if outputLines > 0 && r.Supervisor != nil {
-		status["process_output_tail"] = r.Supervisor.TailOutput(outputLines)
+	if outputLines > 0 {
+		out, err := r.hostedOutput(ctx, outputLines, "all")
+		if err != nil {
+			status["process_output_error"] = err.Error()
+		} else if out != nil {
+			status["process_output_tail"] = out.Lines
+		} else if r.Supervisor != nil {
+			status["process_output_tail"] = r.Supervisor.TailOutput(outputLines)
+		}
 	}
 	return status
 }
@@ -587,6 +669,12 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 func (r *Runtime) ensureBackend(ctx context.Context) error {
 	if r.Client.BaseURL() != "" {
 		return nil
+	}
+	if r.Config.AutoConnect == "lazy" {
+		_, connected, err := r.tryConnectHosted(ctx, map[string]any{})
+		if connected || err != nil {
+			return err
+		}
 	}
 	if r.Config.AutoStart == "lazy" && r.Config.HasManagedTarget() {
 		_, err := r.StartManaged(ctx, map[string]any{})
@@ -596,7 +684,7 @@ func (r *Runtime) ensureBackend(ctx context.Context) error {
 		_, err := r.ConnectAttach(ctx, map[string]any{})
 		return err
 	}
-	return fmt.Errorf("no AstrBot instance is active; call start_astrbot (Managed) or connect_astrbot (Attach) first")
+	return fmt.Errorf("no AstrBot instance is active; call start_astrbot or connect_astrbot first")
 }
 
 func decodeArgs(req *mcp.CallToolRequest) (map[string]any, error) {

@@ -36,6 +36,12 @@ func main() {
 		case "config":
 			runConfig(os.Args[2:])
 			return
+		case "host":
+			if err := runHost(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "astrbot-mcp host error: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "upgrade":
 			runUpgrade(os.Args[2:])
 			return
@@ -145,6 +151,7 @@ Usage:
   astrbot-mcp init [flags]       Initialize a .astrbot-mcp directory with safe .gitignore
   astrbot-mcp config [flags]     Print resolved layered configuration (secrets omitted)
   astrbot-mcp upgrade [flags]    Check or self-update from GitHub Releases
+  astrbot-mcp host <subcommand>    Manage persistent hosted AstrBot instances
   astrbot-mcp version            Print binary version
 
 Common Flags:
