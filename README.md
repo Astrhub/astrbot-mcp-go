@@ -18,19 +18,53 @@
 
 ### 1. 安装或构建
 
-从 [GitHub Releases](https://github.com/Astrhub/astrbot-mcp-go/releases) 下载对应平台二进制，或本地构建：
+使用平台安装脚本，默认安装到用户目录并校验 SHA256；已有安装时复用 CLI `upgrade`：
 
+Linux / macOS：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Astrhub/astrbot-mcp-go/main/install.sh | bash
+```
+
+Windows PowerShell：
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/Astrhub/astrbot-mcp-go/main/install.ps1")))
+```
+
+也可以从 [GitHub Releases](https://github.com/Astrhub/astrbot-mcp-go/releases) 下载对应平台压缩包，或在本地构建：
 ```bash
 go build -o astrbot-mcp ./cmd/astrbot-mcp
 ```
 
+Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看。所有发布包、安装脚本和 SHA256 校验文件均带对应 tag。
 初始化全局或项目根目录 `.astrbot-mcp/`（自动生成安全 `.gitignore` 与可直接粘贴的 MCP 客户端配置片段）：
 
 ```bash
 ./astrbot-mcp init --dir /path/to/your/workspace --astrbot-dir /path/to/AstrBot
 ```
 
-### 2. MCP 客户端配置示例
+### 2. 全局注册 MCP（推荐）
+
+安装后直接把 `astrbot-mcp` 注册为全局 MCP Server，无需逐项目修改配置：
+
+```bash
+# Claude Code：注册用户级 MCP
+claude mcp add --scope user astrbot -- "$HOME/.astrbot-mcp/bin/astrbot-mcp"
+
+# Codex：写入全局 ~/.codex/config.toml
+codex mcp add astrbot -- "$HOME/.astrbot-mcp/bin/astrbot-mcp"
+
+# Antigravity CLI
+agy mcp add astrbot "$HOME/.astrbot-mcp/bin/astrbot-mcp"
+
+# 使用 agy-cpa 配置时
+agy-cpa mcp add astrbot "$HOME/.astrbot-mcp/bin/astrbot-mcp"
+```
+
+Windows 将命令末尾的可执行文件路径替换为 `$HOME\.astrbot-mcp\bin\astrbot-mcp.exe`。注册后重新打开客户端会话即可使用。
+
+### 3. MCP 客户端配置示例
 
 零预设参数启动（由 Agent 按需调用 `start_astrbot` 或 `connect_astrbot`）：
 
@@ -81,7 +115,7 @@ go build -o astrbot-mcp ./cmd/astrbot-mcp
 }
 ```
 
-### 3. Hosted 常驻托管（可选）
+### 4. Hosted 常驻托管（可选）
 
 ```bash
 ./astrbot-mcp host start --dir /path/to/AstrBot --port 0 --name dev
@@ -136,3 +170,5 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 go vet ./...
 go test -race ./...
 ```
+
+发布时复制 `.github/RELEASE_NOTES_TEMPLATE.md` 为 `.github/release-notes/vX.Y.Z.md`，填写版本摘要与变更条目；Release 工作流使用该文件作为正式正文。
