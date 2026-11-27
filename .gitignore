@@ -1,0 +1,26 @@
+# Build artifacts
+/astrbot-mcp
+/astrbot-mcp.exe
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Local MCP workspace runtime and secrets
+.astrbot-mcp/bin/
+.astrbot-mcp/astrbot-mcp*
+.astrbot-mcp/local.json
+.astrbot-mcp/cache/
+.astrbot-mcp/*.lock
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

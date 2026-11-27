@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Test with race detector
+        run: go test -race -v ./...
+      - name: Cross-compile check
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/astrbot-mcp
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./cmd/astrbot-mcp
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/astrbot-mcp
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/astrbot-mcp
+          rm -f astrbot-mcp astrbot-mcp.exe
