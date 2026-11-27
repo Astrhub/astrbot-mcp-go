@@ -18,7 +18,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $InformationPreference = "Continue"
-$script:IsExecutedFromIex = $null -eq $MyInvocation.MyCommand.Path
+$IsExecutedFromIex = $null -eq $MyInvocation.MyCommand.Path
 if (-not $Version) { $Version = "latest" }
 if (-not $Repo) { $Repo = "Astrhub/astrbot-mcp-go" }
 if (-not $InstallDir) {
@@ -59,7 +59,7 @@ installations use the CLI's native upgrade command. No prompts are shown.
 
 function Stop-Install([string]$Message) {
     Write-Error $Message -ErrorAction Continue
-    if ($script:IsExecutedFromIex) {
+    if ($IsExecutedFromIex) {
         $global:LASTEXITCODE = 1
         break
     }
@@ -80,15 +80,15 @@ function Download-File([string]$Uri, [string]$OutFile) {
 }
 
 function Initialize-Config([string]$Binary) {
-    if (-not $script:ConfigureRequested) { return }
-    $initArgs = @("init", "--dir", $script:ConfigDir, "--url", $script:Url, "--mode", $script:Mode, "--auto-start", $script:AutoStart)
-    if ($script:AstrBotDir) { $initArgs += @("--astrbot-dir", $script:AstrBotDir) }
+    if (-not $ConfigureRequested) { return }
+    $initArgs = @("init", "--dir", $ConfigDir, "--url", $Url, "--mode", $Mode, "--auto-start", $AutoStart)
+    if ($AstrBotDir) { $initArgs += @("--astrbot-dir", $AstrBotDir) }
     & $Binary @initArgs
     if ($LASTEXITCODE -ne 0) { throw "astrbot-mcp init failed with exit code $LASTEXITCODE" }
 }
 
 function Add-InstallDirToPath([string]$Directory) {
-    if ($script:NoModifyPath) { return }
+    if ($NoModifyPath) { return }
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $directories = @($userPath -split ';' | Where-Object { $_ })
     if ($directories -contains $Directory) { return }
@@ -122,20 +122,21 @@ function Get-Architecture {
     }
 }
 
-function Install-NewBinary([string]$Binary, [string]$GoArch) {
-    if ($script:Version -eq "latest") {
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$script:Repo/releases/latest" -Headers @{ "User-Agent" = "astrbot-mcp-installer" }
-        $script:Version = [string]$release.tag_name
-        if (-not $script:Version) { throw "Could not resolve the latest release tag" }
+function Install-NewBinary([string]$Binary, [string]$GoArch, [string]$RequestedVersion) {
+    $resolvedVersion = $RequestedVersion
+    if ($resolvedVersion -eq "latest") {
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "astrbot-mcp-installer" }
+        $resolvedVersion = [string]$release.tag_name
+        if (-not $resolvedVersion) { throw "Could not resolve the latest release tag" }
     }
 
-    $archive = "astrbot-mcp_$($script:Version)_windows_${GoArch}.zip"
-    $checksums = "astrbot-mcp_$($script:Version)_SHA256SUMS.txt"
+    $archive = "astrbot-mcp_${resolvedVersion}_windows_${GoArch}.zip"
+    $checksums = "astrbot-mcp_${resolvedVersion}_SHA256SUMS.txt"
     $workDir = Join-Path ([IO.Path]::GetTempPath()) ("astrbot-mcp-install-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $workDir | Out-Null
     try {
-        Download-File "$script:ReleaseBaseUrl/download/$script:Version/$archive" (Join-Path $workDir $archive)
-        Download-File "$script:ReleaseBaseUrl/download/$script:Version/$checksums" (Join-Path $workDir $checksums)
+        Download-File "$ReleaseBaseUrl/download/$resolvedVersion/$archive" (Join-Path $workDir $archive)
+        Download-File "$ReleaseBaseUrl/download/$resolvedVersion/$checksums" (Join-Path $workDir $checksums)
 
         $expected = $null
         foreach ($line in [IO.File]::ReadAllLines((Join-Path $workDir $checksums))) {
@@ -152,8 +153,8 @@ function Install-NewBinary([string]$Binary, [string]$GoArch) {
         Expand-Archive -Path (Join-Path $workDir $archive) -DestinationPath $workDir
         $extracted = Join-Path $workDir "astrbot-mcp.exe"
         if (-not (Test-Path $extracted -PathType Leaf)) { throw "Archive did not contain astrbot-mcp.exe" }
-        New-Item -ItemType Directory -Path $script:InstallDir -Force | Out-Null
-        $tempBinary = Join-Path $script:InstallDir ".astrbot-mcp.tmp-$PID.exe"
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+        $tempBinary = Join-Path $InstallDir ".astrbot-mcp.tmp-$PID.exe"
         try {
             Copy-Item $extracted $tempBinary
             Move-Item -Force $tempBinary $Binary
@@ -161,6 +162,7 @@ function Install-NewBinary([string]$Binary, [string]$GoArch) {
         finally {
             if (Test-Path $tempBinary) { Remove-Item -Force $tempBinary }
         }
+        return $resolvedVersion
     }
     finally {
         if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir }
@@ -168,31 +170,32 @@ function Install-NewBinary([string]$Binary, [string]$GoArch) {
 }
 
 function Invoke-AstrbotInstall {
-    if ($script:Version -ne "latest" -and -not $script:Version.StartsWith("v")) { $script:Version = "v$script:Version" }
-    if ($script:Version -notmatch '^[A-Za-z0-9._-]+$') { throw "Invalid release tag: $script:Version" }
-    if ($script:AutoStart -notin @("manual", "lazy", "eager")) { throw "Invalid auto-start policy: $script:AutoStart" }
-    if ($script:Mode -notin @("audit", "dev", "full")) { throw "Invalid capability mode: $script:Mode" }
+    $targetVersion = $Version
+    if ($targetVersion -ne "latest" -and -not $targetVersion.StartsWith("v")) { $targetVersion = "v$targetVersion" }
+    if ($targetVersion -notmatch '^[A-Za-z0-9._-]+$') { throw "Invalid release tag: $targetVersion" }
+    if ($AutoStart -notin @("manual", "lazy", "eager")) { throw "Invalid auto-start policy: $AutoStart" }
+    if ($Mode -notin @("audit", "dev", "full")) { throw "Invalid capability mode: $Mode" }
     $goArch = Get-Architecture
-    $binary = Join-Path $script:InstallDir "astrbot-mcp.exe"
+    $binary = Join-Path $InstallDir "astrbot-mcp.exe"
 
     $action = "Installed"
     if (Test-Path $binary -PathType Leaf) {
         $action = "Updated"
-        if ($script:Version -eq "latest") {
-            & $binary upgrade --repo $script:Repo
+        if ($targetVersion -eq "latest") {
+            & $binary upgrade --repo $Repo
         }
         else {
-            & $binary upgrade --repo $script:Repo --version $script:Version
+            & $binary upgrade --repo $Repo --version $targetVersion
         }
         if ($LASTEXITCODE -ne 0) { throw "astrbot-mcp upgrade failed with exit code $LASTEXITCODE" }
     }
     else {
-        Install-NewBinary $binary $goArch
+        $targetVersion = [string](Install-NewBinary $binary $goArch $targetVersion)
     }
 
     Initialize-Config $binary
-    Add-InstallDirToPath $script:InstallDir
-    Finish-Install $binary $action $script:Version
+    Add-InstallDirToPath $InstallDir
+    Finish-Install $binary $action $targetVersion
 }
 
 if ($Help) {
