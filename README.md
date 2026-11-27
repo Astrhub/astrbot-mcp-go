@@ -1,4 +1,4 @@
-# AstrBot MCP Go (`Astrhub/astrbot-mcp-go`)
+# AstrBot MCP Go 
 
 纯 Go 单静态二进制、零插件直连 AstrBot 原生 FastAPI `/api/v1/*` 的 MCP Server，面向 **AstrBot 插件开发调试** 与 **运维审计**。
 
@@ -60,8 +60,6 @@ codex mcp add astrbot -- "$HOME/.astrbot-mcp/bin/astrbot-mcp"
 # Antigravity CLI
 agy mcp add astrbot "$HOME/.astrbot-mcp/bin/astrbot-mcp"
 
-# 使用 agy-cpa 配置时
-agy-cpa mcp add astrbot "$HOME/.astrbot-mcp/bin/astrbot-mcp"
 ```
 
 Windows 将命令末尾的可执行文件路径替换为 `$HOME\.astrbot-mcp\bin\astrbot-mcp.exe`。注册后重新打开客户端会话即可使用。
