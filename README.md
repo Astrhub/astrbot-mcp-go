@@ -23,13 +23,23 @@
 Linux / macOS：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Astrhub/astrbot-mcp-go/main/install.sh | bash
+curl -fsSL https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.sh | bash
 ```
 
 Windows PowerShell：
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod "https://raw.githubusercontent.com/Astrhub/astrbot-mcp-go/main/install.ps1")))
+& ([scriptblock]::Create((Invoke-RestMethod "https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.ps1")))
+```
+
+首次安装会依次询问语言、安装目录、是否配置环境变量以及是否注册全局命令，默认不配置环境变量。无人值守模式使用 `--yes`（PowerShell 使用 `-Yes`）：默认不配置环境变量，并创建全局 `astrbot-mcp` 命令；`--register none` 可明确跳过，`--configure` 可开启环境配置。Bash 默认在 `~/.local/bin` 创建链接，Windows 在用户 `WindowsApps` 目录创建 `astrbot-mcp.cmd`。已有同名命令只报告冲突，不覆盖。
+
+```bash
+curl -fsSL https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.sh | bash -s -- --yes
+```
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod "https://github.com/Astrhub/astrbot-mcp-go/releases/latest/download/install.ps1"))) -Yes
 ```
 
 也可以从 [GitHub Releases](https://github.com/Astrhub/astrbot-mcp-go/releases) 下载对应平台压缩包，或在本地构建：
@@ -44,9 +54,9 @@ Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看
 ./astrbot-mcp init --dir /path/to/your/workspace --astrbot-dir /path/to/AstrBot
 ```
 
-### 2. 全局注册 MCP（推荐）
+### 2. 可选：手动接入 Agent
 
-安装后直接把 `astrbot-mcp` 注册为全局 MCP Server，无需逐项目修改配置：
+安装器只注册全局 `astrbot-mcp` 命令，不会修改 Agent 配置。如果需要接入 Agent，再手动执行：
 
 ```bash
 # Claude Code：注册用户级 MCP

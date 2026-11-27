@@ -68,12 +68,14 @@ jobs:
           VERSION="${GITHUB_REF_NAME}"
           cp install.sh "dist/astrbot-mcp_${VERSION}_install.sh"
           cp install.ps1 "dist/astrbot-mcp_${VERSION}_install.ps1"
-          chmod +x "dist/astrbot-mcp_${VERSION}_install.sh"
+          cp install.sh dist/install.sh
+          cp install.ps1 dist/install.ps1
+          chmod +x "dist/astrbot-mcp_${VERSION}_install.sh" dist/install.sh
           NOTES_FILE=".github/release-notes/${VERSION}.md"
           if [[ ! -f "${NOTES_FILE}" ]]; then
             echo "missing release notes: ${NOTES_FILE}" >&2
             exit 1
           fi
-          gh release create "${GITHUB_REF_NAME}" dist/astrbot-mcp_* \
+          gh release create "${GITHUB_REF_NAME}" dist/astrbot-mcp_* dist/install.sh dist/install.ps1 \
             --title "${GITHUB_REF_NAME}" \
             --notes-file "${NOTES_FILE}"
