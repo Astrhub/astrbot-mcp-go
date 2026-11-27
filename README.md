@@ -52,17 +52,17 @@ Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看
 
 ```bash
 # Claude Code：注册用户级 MCP
-claude mcp add --scope user astrbot -- "$HOME/.astrbot-mcp/bin/astrbot-mcp"
+claude mcp add --scope user astrbot -- "$HOME/.local/bin/astrbot-mcp"
 
 # Codex：写入全局 ~/.codex/config.toml
-codex mcp add astrbot -- "$HOME/.astrbot-mcp/bin/astrbot-mcp"
+codex mcp add astrbot -- "$HOME/.local/bin/astrbot-mcp"
 
 # Antigravity CLI
-agy mcp add astrbot "$HOME/.astrbot-mcp/bin/astrbot-mcp"
+agy mcp add astrbot "$HOME/.local/bin/astrbot-mcp"
 
 ```
 
-Windows 将命令末尾的可执行文件路径替换为 `$HOME\.astrbot-mcp\bin\astrbot-mcp.exe`。注册后重新打开客户端会话即可使用。
+Windows 将命令末尾的可执行文件路径替换为 `$HOME\.local\bin\astrbot-mcp.exe`。注册后重新打开客户端会话即可使用。
 
 ### 3. MCP 客户端配置示例
 
