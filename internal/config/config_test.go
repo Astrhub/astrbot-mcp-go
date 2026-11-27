@@ -89,6 +89,19 @@ func TestLayeredPrecedenceAndDotDir(t *testing.T) {
 	if cfg.MaxMode != "" {
 		t.Errorf("expected empty MaxMode by default, got %q", cfg.MaxMode)
 	}
+	wantRegistryDirs := []string{
+		filepath.Join(projectDot, "hosts"),
+		filepath.Join(portableDot, "hosts"),
+		filepath.Join(homeDot, "hosts"),
+	}
+	if len(cfg.HostRegistryDirs) < len(wantRegistryDirs) {
+		t.Fatalf("HostRegistryDirs = %v, want at least %v", cfg.HostRegistryDirs, wantRegistryDirs)
+	}
+	for i, want := range wantRegistryDirs {
+		if cfg.HostRegistryDirs[i] != want {
+			t.Errorf("HostRegistryDirs[%d] = %q, want %q", i, cfg.HostRegistryDirs[i], want)
+		}
+	}
 }
 
 func TestInitDotDirCreatesSafeGitIgnore(t *testing.T) {
@@ -104,7 +117,7 @@ func TestInitDotDirCreatesSafeGitIgnore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read .gitignore: %v", err)
 	}
-	for _, want := range []string{"local.json", "bin/", "cache/", "*.lock"} {
+	for _, want := range []string{"local.json", "bin/", "cache/", "hosts/", "*.lock"} {
 		if !strings.Contains(string(gi), want) {
 			t.Errorf(".gitignore missing %q", want)
 		}

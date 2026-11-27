@@ -144,6 +144,50 @@ func TestDesktopSessionExchangeAndAPIKeyFallback(t *testing.T) {
 	}
 }
 
+func TestHostedTokenProviderCacheAndSingleFlightRefresh(t *testing.T) {
+	var calls atomic.Int32
+	mgr := NewManager(nil)
+	err := mgr.ConfigureHosted("http://127.0.0.1:6185", func(context.Context) (string, string, error) {
+		n := calls.Add(1)
+		return makeTestJWT("host-admin", time.Now().Add(time.Hour), n), "host-admin", nil
+	})
+	if err != nil {
+		t.Fatalf("ConfigureHosted failed: %v", err)
+	}
+
+	req1, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:6185/api/v1/stats", nil)
+	if _, err := mgr.ApplyToRequest(context.Background(), req1); err != nil {
+		t.Fatalf("first hosted ApplyToRequest failed: %v", err)
+	}
+	req2, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:6185/api/v1/stats", nil)
+	if _, err := mgr.ApplyToRequest(context.Background(), req2); err != nil {
+		t.Fatalf("cached hosted ApplyToRequest failed: %v", err)
+	}
+	if calls.Load() != 1 || req1.Header.Get("Authorization") != req2.Header.Get("Authorization") {
+		t.Fatalf("expected one cached hosted token, calls=%d", calls.Load())
+	}
+
+	failedHeader := req1.Header.Get("Authorization")
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := mgr.Refresh(context.Background(), failedHeader); err != nil {
+				t.Errorf("hosted Refresh failed: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if calls.Load() != 2 {
+		t.Fatalf("expected one additional hosted token request, calls=%d", calls.Load())
+	}
+	st := mgr.Status()
+	if st.Mode != ModeHosted || !st.FullPrivilege || st.Username != "host-admin" {
+		t.Fatalf("unexpected hosted auth status: %+v", st)
+	}
+}
+
 func makeTestJWT(username string, exp time.Time, seq int32) string {
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	payloadBytes, _ := json.Marshal(map[string]any{
