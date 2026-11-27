@@ -61,10 +61,10 @@ function Read-Bool([string]$Zh, [string]$En, [bool]$Default = $false) {
     return $answer -match '^(?i:y|yes|是)$'
 }
 
-function Finish-Install([string]$Action) {
+function Finish-Install([string]$Action, [string]$ExpectedVersion) {
     $installedVersion = [string](& (Join-Path $InstallDir "astrbot-mcp.exe") version)
-    if ($script:Version -ne "latest" -and $installedVersion -ne $script:Version) {
-        throw "Installed version $installedVersion does not match requested tag $script:Version"
+    if ($ExpectedVersion -ne "latest" -and $installedVersion -ne $ExpectedVersion) {
+        throw "Installed version $installedVersion does not match requested tag $ExpectedVersion"
     }
     if ($script:Language -eq "zh-CN") {
         if ($Action -eq "Installed") { $Action = "安装完成" }
@@ -154,12 +154,12 @@ if (Test-Path $ExistingBinary -PathType Leaf) {
     }
     if ($LASTEXITCODE -ne 0) { throw "astrbot-mcp upgrade failed with exit code $LASTEXITCODE" }
     if ($Register -eq "ask" -and $ConfigureMode -eq "auto") {
-        Finish-Install "Updated"
+        Finish-Install "Updated" $Version
         return
     }
     Initialize-Config
     Register-GlobalCommand
-    Finish-Install "Updated"
+    Finish-Install "Updated" $Version
     if ($RegistrationFailed) { throw "Update completed, but global command registration was not completed." }
     return
 }
@@ -236,7 +236,7 @@ try {
 
     Initialize-Config
     Register-GlobalCommand
-    Finish-Install "Installed"
+    Finish-Install "Installed" $Version
     if ($RegistrationFailed) { throw "Installation completed, but global command registration was not completed." }
 }
 finally {
