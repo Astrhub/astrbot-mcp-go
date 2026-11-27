@@ -116,17 +116,21 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	wantSuffix := fmt.Sprintf("_%s_%s%s", runtime.GOOS, runtime.GOARCH, ext)
 	var assetURL, assetName, checksumURL string
+	checksumName := fmt.Sprintf("astrbot-mcp_%s_SHA256SUMS.txt", rel.TagName)
 	for _, a := range rel.Assets {
 		if strings.HasSuffix(a.Name, wantSuffix) && strings.HasPrefix(a.Name, "astrbot-mcp_") {
 			assetName = a.Name
 			assetURL = a.BrowserDownloadURL
 		}
-		if strings.EqualFold(a.Name, "SHA256SUMS.txt") || strings.EqualFold(a.Name, "checksums.txt") {
+		if a.Name == checksumName {
 			checksumURL = a.BrowserDownloadURL
 		}
 	}
 	if assetURL == "" {
 		return res, fmt.Errorf("release %s has no asset matching *%s", rel.TagName, wantSuffix)
+	}
+	if checksumURL == "" {
+		return res, fmt.Errorf("release %s has no checksum asset %s", rel.TagName, checksumName)
 	}
 	res.AssetName = assetName
 	if opts.CheckOnly {
@@ -137,16 +141,13 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("download %s: %w", assetName, err)
 	}
-	if checksumURL != "" {
-		sumBytes, err := downloadBytes(ctx, hc, checksumURL)
-		if err != nil {
-			return res, fmt.Errorf("download checksums: %w", err)
-		}
-		if err := verifyChecksum(archiveBytes, assetName, string(sumBytes)); err != nil {
-			return res, err
-		}
+	sumBytes, err := downloadBytes(ctx, hc, checksumURL)
+	if err != nil {
+		return res, fmt.Errorf("download checksums: %w", err)
 	}
-
+	if err := verifyChecksum(archiveBytes, assetName, string(sumBytes)); err != nil {
+		return res, err
+	}
 	binName := "astrbot-mcp"
 	if runtime.GOOS == "windows" {
 		binName = "astrbot-mcp.exe"
