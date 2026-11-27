@@ -215,19 +215,33 @@ download() {
   fi
 }
 
+RELEASE_API_BASE="${ASTRBOT_MCP_RELEASE_API_URL:-https://api.github.com/repos/$REPO/releases}"
 if [ "$TAG" = "latest" ]; then
-  download "https://api.github.com/repos/$REPO/releases/latest" "$WORK_DIR/release.json"
+  download "$RELEASE_API_BASE/latest" "$WORK_DIR/release.json"
   TAG="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK_DIR/release.json" | head -n 1)"
   [ -n "$TAG" ] || err "could not resolve the latest release tag"
+else
+  download "$RELEASE_API_BASE/tags/$TAG" "$WORK_DIR/release.json"
 fi
 
 ARCHIVE="astrbot-mcp_${TAG}_${GOOS}_${GOARCH}.tar.gz"
-CHECKSUMS="astrbot-mcp_${TAG}_SHA256SUMS.txt"
+EXPECTED="$(sed 's/[{},]/\n&\n/g' "$WORK_DIR/release.json" | awk -F'"' -v file="$ARCHIVE" '
+  $0 == "{" { depth++ }
+  $0 == "}" {
+    if (depth == 2) {
+      if (name == file && digest != "") { print digest; exit }
+      name = ""; digest = ""
+    }
+    depth--
+  }
+  depth == 2 && $2 == "name" { name = $4 }
+  depth == 2 && $2 == "digest" { d = $4; sub(/^[Ss][Hh][Aa]256:/, "", d); digest = d }
+')"
+case "$EXPECTED" in
+  [0-9A-Fa-f][0-9A-Fa-f]*) [ "${#EXPECTED}" -eq 64 ] || err "invalid sha256 digest for $ARCHIVE" ;;
+  *) err "sha256 digest not found for $ARCHIVE" ;;
+esac
 download "$RELEASE_BASE_URL/download/$TAG/$ARCHIVE" "$WORK_DIR/$ARCHIVE"
-download "$RELEASE_BASE_URL/download/$TAG/$CHECKSUMS" "$WORK_DIR/$CHECKSUMS"
-
-EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file {print $1}' "$WORK_DIR/$CHECKSUMS" | head -n 1)"
-[ -n "$EXPECTED" ] || err "checksum entry not found for $ARCHIVE"
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL="$(sha256sum "$WORK_DIR/$ARCHIVE")"
 elif command -v shasum >/dev/null 2>&1; then

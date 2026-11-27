@@ -16,21 +16,23 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func TestCheckRequiresTaggedChecksumAsset(t *testing.T) {
+func TestCheckRequiresGitHubAssetSHA256Digest(t *testing.T) {
 	originalTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = originalTransport })
 
-	archiveName := fmt.Sprintf("astrbot-mcp_v1.0.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	assetName := fmt.Sprintf("astrbot-mcp_v1.0.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	if runtime.GOOS == "windows" {
-		archiveName = strings.TrimSuffix(archiveName, ".tar.gz") + ".zip"
+		assetName = strings.TrimSuffix(assetName, ".tar.gz") + ".exe"
 	}
+	validDigest := "sha256:9081a0da1879d190bf43445549be573a15d2bdfb242ae21a514a87041a1c4afe"
 	tests := []struct {
-		name         string
-		checksumName string
-		wantError    bool
+		name      string
+		digest    string
+		wantError bool
 	}{
-		{name: "tagged checksum", checksumName: "astrbot-mcp_v1.0.0_SHA256SUMS.txt"},
-		{name: "legacy checksum", checksumName: "SHA256SUMS.txt", wantError: true},
+		{name: "valid asset digest", digest: validDigest},
+		{name: "missing asset digest", digest: "", wantError: true},
+		{name: "invalid asset digest", digest: "sha256:not-a-hex-digest", wantError: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -41,10 +43,9 @@ func TestCheckRequiresTaggedChecksumAsset(t *testing.T) {
 				body := fmt.Sprintf(`{
 					"tag_name":"v1.0.0",
 					"assets":[
-						{"name":%q,"browser_download_url":"https://example.com/archive"},
-						{"name":%q,"browser_download_url":"https://example.com/checksums"}
+						{"name":%q,"browser_download_url":"https://example.com/asset","digest":%q}
 					]
-				}`, archiveName, tt.checksumName)
+				}`, assetName, tt.digest)
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Body:       io.NopCloser(strings.NewReader(body)),
@@ -58,15 +59,15 @@ func TestCheckRequiresTaggedChecksumAsset(t *testing.T) {
 				CheckOnly:      true,
 			})
 			if tt.wantError {
-				if err == nil || !strings.Contains(err.Error(), "no checksum asset") {
-					t.Fatalf("expected tagged checksum error, got %v", err)
+				if err == nil || !strings.Contains(err.Error(), "sha256 digest") {
+					t.Fatalf("expected sha256 digest error, got %v", err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("Run failed: %v", err)
 			}
-			if res.AssetName != archiveName || res.LatestVersion != "v1.0.0" {
+			if res.AssetName != assetName || res.LatestVersion != "v1.0.0" {
 				t.Fatalf("unexpected result: %+v", res)
 			}
 		})

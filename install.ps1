@@ -123,49 +123,32 @@ function Get-Architecture {
 }
 
 function Install-NewBinary([string]$Binary, [string]$GoArch, [string]$RequestedVersion) {
-    $resolvedVersion = $RequestedVersion
-    if ($resolvedVersion -eq "latest") {
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "astrbot-mcp-installer" }
-        $resolvedVersion = [string]$release.tag_name
-        if (-not $resolvedVersion) { throw "Could not resolve the latest release tag" }
+    $releaseApiBase = if ($env:ASTRBOT_MCP_RELEASE_API_URL) { $env:ASTRBOT_MCP_RELEASE_API_URL } else { "https://api.github.com/repos/$Repo/releases" }
+    $releaseUri = if ($RequestedVersion -eq "latest") { "$releaseApiBase/latest" } else { "$releaseApiBase/tags/$RequestedVersion" }
+    $release = Invoke-RestMethod -Uri $releaseUri -Headers @{ "User-Agent" = "astrbot-mcp-installer" }
+    $resolvedVersion = [string]$release.tag_name
+    if (-not $resolvedVersion) { throw "Could not resolve the release tag" }
+
+    $assetName = "astrbot-mcp_${resolvedVersion}_windows_${GoArch}.exe"
+    $asset = @($release.assets) | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+    if (-not $asset) { throw "Release $resolvedVersion has no asset $assetName" }
+    $digest = [string]$asset.digest
+    if ($digest -notmatch '^(?i:sha256):([0-9A-Fa-f]{64})$') {
+        throw "Asset $assetName has missing or invalid sha256 digest: $digest"
     }
+    $expected = $Matches[1]
 
-    $archive = "astrbot-mcp_${resolvedVersion}_windows_${GoArch}.zip"
-    $checksums = "astrbot-mcp_${resolvedVersion}_SHA256SUMS.txt"
-    $workDir = Join-Path ([IO.Path]::GetTempPath()) ("astrbot-mcp-install-" + [Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $workDir | Out-Null
+    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    $tempBinary = Join-Path $InstallDir ".astrbot-mcp.tmp-$PID.exe"
     try {
-        Download-File "$ReleaseBaseUrl/download/$resolvedVersion/$archive" (Join-Path $workDir $archive)
-        Download-File "$ReleaseBaseUrl/download/$resolvedVersion/$checksums" (Join-Path $workDir $checksums)
-
-        $expected = $null
-        foreach ($line in [IO.File]::ReadAllLines((Join-Path $workDir $checksums))) {
-            $parts = $line.Trim() -split '\s+'
-            if ($parts.Count -ge 2 -and $parts[1].TrimStart("*") -eq $archive) {
-                $expected = $parts[0]
-                break
-            }
-        }
-        if (-not $expected) { throw "Checksum entry not found for $archive" }
-        $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $workDir $archive)).Hash
-        if ($actual -ne $expected) { throw "SHA256 mismatch for $archive" }
-
-        Expand-Archive -Path (Join-Path $workDir $archive) -DestinationPath $workDir
-        $extracted = Join-Path $workDir "astrbot-mcp.exe"
-        if (-not (Test-Path $extracted -PathType Leaf)) { throw "Archive did not contain astrbot-mcp.exe" }
-        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-        $tempBinary = Join-Path $InstallDir ".astrbot-mcp.tmp-$PID.exe"
-        try {
-            Copy-Item $extracted $tempBinary
-            Move-Item -Force $tempBinary $Binary
-        }
-        finally {
-            if (Test-Path $tempBinary) { Remove-Item -Force $tempBinary }
-        }
+        Download-File "$ReleaseBaseUrl/download/$resolvedVersion/$assetName" $tempBinary
+        $actual = (Get-FileHash -Algorithm SHA256 $tempBinary).Hash
+        if ($actual -ne $expected) { throw "SHA256 mismatch for $assetName" }
+        Move-Item -Force $tempBinary $Binary
         return $resolvedVersion
     }
     finally {
-        if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir }
+        if (Test-Path $tempBinary) { Remove-Item -Force $tempBinary }
     }
 }
 

@@ -3,7 +3,6 @@ package updater
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -44,6 +43,7 @@ type ghRelease struct {
 	Assets  []struct {
 		Name               string `json:"name"`
 		BrowserDownloadURL string `json:"browser_download_url"`
+		Digest             string `json:"digest"`
 	} `json:"assets"`
 }
 
@@ -112,54 +112,41 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	ext := ".tar.gz"
 	if runtime.GOOS == "windows" {
-		ext = ".zip"
+		ext = ".exe"
 	}
 	wantSuffix := fmt.Sprintf("_%s_%s%s", runtime.GOOS, runtime.GOARCH, ext)
-	var assetURL, assetName, checksumURL string
-	checksumName := fmt.Sprintf("astrbot-mcp_%s_SHA256SUMS.txt", rel.TagName)
+	var assetURL, assetName, assetDigest string
 	for _, a := range rel.Assets {
 		if strings.HasSuffix(a.Name, wantSuffix) && strings.HasPrefix(a.Name, "astrbot-mcp_") {
 			assetName = a.Name
 			assetURL = a.BrowserDownloadURL
-		}
-		if a.Name == checksumName {
-			checksumURL = a.BrowserDownloadURL
+			assetDigest = a.Digest
 		}
 	}
 	if assetURL == "" {
 		return res, fmt.Errorf("release %s has no asset matching *%s", rel.TagName, wantSuffix)
 	}
-	if checksumURL == "" {
-		return res, fmt.Errorf("release %s has no checksum asset %s", rel.TagName, checksumName)
+	if _, err := parseSHA256Digest(assetDigest, assetName); err != nil {
+		return res, err
 	}
 	res.AssetName = assetName
 	if opts.CheckOnly {
 		return res, nil
 	}
 
-	archiveBytes, err := downloadBytes(ctx, hc, assetURL)
+	assetBytes, err := downloadBytes(ctx, hc, assetURL)
 	if err != nil {
 		return res, fmt.Errorf("download %s: %w", assetName, err)
 	}
-	sumBytes, err := downloadBytes(ctx, hc, checksumURL)
-	if err != nil {
-		return res, fmt.Errorf("download checksums: %w", err)
-	}
-	if err := verifyChecksum(archiveBytes, assetName, string(sumBytes)); err != nil {
+	if err := verifyAssetDigest(assetBytes, assetName, assetDigest); err != nil {
 		return res, err
 	}
-	binName := "astrbot-mcp"
-	if runtime.GOOS == "windows" {
-		binName = "astrbot-mcp.exe"
-	}
-	var binBytes []byte
-	if runtime.GOOS == "windows" {
-		binBytes, err = extractFromZip(archiveBytes, binName)
-	} else {
-		binBytes, err = extractFromTarGz(archiveBytes, binName)
-	}
-	if err != nil {
-		return res, fmt.Errorf("extract %s from %s: %w", binName, assetName, err)
+	binBytes := assetBytes
+	if runtime.GOOS != "windows" {
+		binBytes, err = extractFromTarGz(assetBytes, "astrbot-mcp")
+		if err != nil {
+			return res, fmt.Errorf("extract astrbot-mcp from %s: %w", assetName, err)
+		}
 	}
 
 	if err := replaceBinary(exePath, binBytes); err != nil {
@@ -186,19 +173,29 @@ func downloadBytes(ctx context.Context, hc *http.Client, url string) ([]byte, er
 	return io.ReadAll(io.LimitReader(resp.Body, 128<<20))
 }
 
-func verifyChecksum(data []byte, assetName, checksums string) error {
+func parseSHA256Digest(digest, assetName string) (string, error) {
+	raw := strings.TrimSpace(digest)
+	if len(raw) != len("sha256:")+64 || !strings.EqualFold(raw[:len("sha256:")], "sha256:") {
+		return "", fmt.Errorf("asset %s has missing or invalid sha256 digest %q", assetName, digest)
+	}
+	want := raw[len("sha256:"):]
+	if _, err := hex.DecodeString(want); err != nil {
+		return "", fmt.Errorf("asset %s has invalid sha256 digest %q: %w", assetName, digest, err)
+	}
+	return want, nil
+}
+
+func verifyAssetDigest(data []byte, assetName, digest string) error {
+	want, err := parseSHA256Digest(digest, assetName)
+	if err != nil {
+		return err
+	}
 	sum := sha256.Sum256(data)
 	got := hex.EncodeToString(sum[:])
-	for _, line := range strings.Split(checksums, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && strings.TrimPrefix(fields[1], "*") == assetName {
-			if !strings.EqualFold(fields[0], got) {
-				return fmt.Errorf("checksum mismatch for %s: got %s want %s", assetName, got, fields[0])
-			}
-			return nil
-		}
+	if !strings.EqualFold(want, got) {
+		return fmt.Errorf("checksum mismatch for %s: got %s want %s", assetName, got, want)
 	}
-	return fmt.Errorf("checksum entry for %s not found in SHA256SUMS", assetName)
+	return nil
 }
 
 func extractFromTarGz(archive []byte, target string) ([]byte, error) {
@@ -222,24 +219,6 @@ func extractFromTarGz(archive []byte, target string) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("binary %s not found in tar.gz archive", target)
-}
-
-func extractFromZip(archive []byte, target string) ([]byte, error) {
-	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range zr.File {
-		if filepath.Base(f.Name) == target {
-			rc, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer rc.Close()
-			return io.ReadAll(io.LimitReader(rc, 128<<20))
-		}
-	}
-	return nil, fmt.Errorf("binary %s not found in zip archive", target)
 }
 
 func replaceBinary(exePath string, content []byte) error {
