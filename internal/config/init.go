@@ -17,6 +17,7 @@ astrbot-mcp.exe
 astrbot-mcp-*
 cache/
 *.lock
+hosts/
 `
 
 // InitOptions configures .astrbot-mcp directory initialization.

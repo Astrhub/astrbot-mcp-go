@@ -65,6 +65,9 @@ type Config struct {
 	StartupTimeoutSec int    `json:"startup_timeout_sec"`
 	OutputBufferLines int    `json:"output_buffer_lines"`
 
+	// Hosted daemon discovery.
+	HostRegistryDirs []string `json:"host_registry_dirs"`
+
 	// Resolved directories and audit trail.
 	HomeDir       string   `json:"home_dir"`
 	ProjectDir    string   `json:"project_dir,omitempty"`
@@ -195,6 +198,11 @@ func Load(opts LoadOptions) (Config, error) {
 
 	// Deduplicate ordered config directories (lowest to highest precedence).
 	orderedDirs := dedupDirs([]string{homeDir, portableDir, projectDir})
+	for i := len(orderedDirs) - 1; i >= 0; i-- {
+		cfg.HostRegistryDirs = append(cfg.HostRegistryDirs, filepath.Join(orderedDirs[i], "hosts"))
+	}
+	cfg.HostRegistryDirs = append(cfg.HostRegistryDirs, filepath.Join(os.TempDir(), "astrbot-mcp", "hosts"))
+	cfg.HostRegistryDirs = dedupDirs(cfg.HostRegistryDirs)
 	for _, dir := range orderedDirs {
 		if err := applyDirLayer(&cfg, dir); err != nil {
 			return Config{}, err

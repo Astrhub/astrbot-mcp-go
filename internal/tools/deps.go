@@ -2,23 +2,26 @@
 package tools
 
 import (
+	"context"
 	"net/url"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/config"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
+	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
 )
 
 // Deps bundles shared runtime dependencies for all domain tools.
 type Deps struct {
-	Config     *config.Config
-	Gate       *capability.Gate
-	Client     *client.Client
-	Supervisor *supervisor.Supervisor
-	OpenAPI    *openapi.Store
+	Config       *config.Config
+	Gate         *capability.Gate
+	Client       *client.Client
+	Supervisor   *supervisor.Supervisor
+	HostedOutput func(ctx context.Context, lines int, stream string) (*hostd.OutputResponse, error)
+	OpenAPI      *openapi.Store
 }
 
 // RegisterAll registers all domain tools into the searchable catalog.

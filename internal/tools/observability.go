@@ -15,6 +15,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
 	"github.com/Astrhub/astrbot-mcp-go/internal/logs"
+	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
 )
 
 func registerObservability(cat *engine.Catalog, d *Deps) {
@@ -168,19 +169,25 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				}
 			}
 
+			if len(rawEntries) == 0 && d.HostedOutput != nil {
+				out, err := d.HostedOutput(ctx, max(limit*2, 120), "all")
+				if err != nil {
+					if apiErrMsg != "" {
+						apiErrMsg += "; "
+					}
+					apiErrMsg += "hosted process output: " + err.Error()
+				} else if out != nil {
+					source = "hosted_process_output"
+					rawEntries = append(rawEntries, processOutputLogEntries(out.Lines)...)
+				}
+			}
+
 			// Fallback to managed process stdout/stderr if backend is unavailable or crashed.
 			if len(rawEntries) == 0 && d.Supervisor != nil {
 				tail := d.Supervisor.TailOutput(max(limit*2, 120))
 				if len(tail) > 0 {
 					source = "managed_process_output"
-					for _, l := range tail {
-						rawEntries = append(rawEntries, map[string]any{
-							"time":  l.Time.Format(time.RFC3339),
-							"type":  l.Stream,
-							"data":  l.Text,
-							"level": inferLevelFromLine(l.Text),
-						})
-					}
+					rawEntries = append(rawEntries, processOutputLogEntries(tail)...)
 				}
 			}
 
@@ -213,7 +220,7 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 	cat.Register(engine.ToolDef{
 		Name:            "get_process_output",
 		Category:        "observability",
-		Summary:         "Read recent stdout/stderr lines captured from the Managed AstrBot subprocess (查看受管进程标准输出与崩溃堆栈).",
+		Summary:         "Read recent stdout/stderr lines captured from a Managed or hosted AstrBot subprocess (查看受管进程标准输出与崩溃堆栈).",
 		MinMode:         capability.ModeAudit,
 		Risk:            engine.RiskRead,
 		Aliases:         []string{"stdout", "stderr", "process-logs", "crash-log"},
@@ -224,28 +231,31 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 			"stream": map[string]any{"type": "string", "enum": []string{"all", "stdout", "stderr"}, "description": "Filter by stream (default all)."},
 			"query":  map[string]any{"type": "string", "description": "Optional case-insensitive text filter."},
 		}, nil),
-		Handler: func(_ context.Context, args map[string]any) (any, error) {
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			n := max(engine.ArgInt(args, "lines", 100), 0)
+			stream := engine.ArgString(args, "stream", "all")
+			query := engine.ArgString(args, "query", "")
+
+			if d.HostedOutput != nil {
+				out, err := d.HostedOutput(ctx, max(n*2, 200), stream)
+				if err != nil {
+					return nil, err
+				}
+				if out != nil {
+					filtered := filterProcessOutput(out.Lines, n, stream, query)
+					return map[string]any{
+						"status": out.Status,
+						"count":  len(filtered),
+						"lines":  filtered,
+					}, nil
+				}
+			}
+
 			if d.Supervisor == nil {
 				return map[string]any{"running": false, "lines": []any{}}, nil
 			}
-			n := engine.ArgInt(args, "lines", 100)
-			stream := engine.ArgString(args, "stream", "all")
-			query := strings.ToLower(engine.ArgString(args, "query", ""))
-
 			all := d.Supervisor.TailOutput(max(n*2, 200))
-			filtered := make([]any, 0, len(all))
-			for _, l := range all {
-				if stream != "all" && l.Stream != stream {
-					continue
-				}
-				if query != "" && !strings.Contains(strings.ToLower(l.Text), query) {
-					continue
-				}
-				filtered = append(filtered, l)
-			}
-			if len(filtered) > n {
-				filtered = filtered[len(filtered)-n:]
-			}
+			filtered := filterProcessOutput(all, n, stream, query)
 			return map[string]any{
 				"status": d.Supervisor.Status(),
 				"count":  len(filtered),
@@ -409,6 +419,37 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 			}, nil
 		},
 	})
+}
+
+func processOutputLogEntries(lines []supervisor.OutputLine) []any {
+	entries := make([]any, 0, len(lines))
+	for _, line := range lines {
+		entries = append(entries, map[string]any{
+			"time":  line.Time.Format(time.RFC3339),
+			"type":  line.Stream,
+			"data":  line.Text,
+			"level": inferLevelFromLine(line.Text),
+		})
+	}
+	return entries
+}
+
+func filterProcessOutput(lines []supervisor.OutputLine, n int, stream, query string) []supervisor.OutputLine {
+	query = strings.ToLower(strings.TrimSpace(query))
+	filtered := make([]supervisor.OutputLine, 0, len(lines))
+	for _, line := range lines {
+		if stream != "all" && line.Stream != stream {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(line.Text), query) {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
+	if len(filtered) > n {
+		filtered = filtered[len(filtered)-n:]
+	}
+	return filtered
 }
 
 func inferLevelFromLine(line string) string {

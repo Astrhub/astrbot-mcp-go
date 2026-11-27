@@ -24,6 +24,7 @@ type Mode string
 const (
 	ModeNone           Mode = "none"
 	ModeDesktopSession Mode = "desktop_session"
+	ModeHosted         Mode = "hosted"
 	ModePassword       Mode = "password"
 	ModeJWT            Mode = "jwt"
 	ModeAPIKey         Mode = "api_key"
@@ -40,6 +41,9 @@ type AttachOptions struct {
 	APIKey     string
 }
 
+// TokenProvider obtains a fresh Dashboard JWT and its username from a hosted AstrBot daemon.
+type TokenProvider func(ctx context.Context) (token, username string, err error)
+
 // Status is a non-sensitive snapshot of current authentication state.
 type Status struct {
 	Mode          Mode       `json:"mode"`
@@ -55,19 +59,20 @@ type Status struct {
 type Manager struct {
 	httpClient *http.Client
 
-	mu           sync.RWMutex
-	refreshMu    sync.Mutex
-	mode         Mode
-	baseURL      string
-	username     string
-	password     string
-	totpSecret   string
-	oneTimeCode  string
-	desktopKey   string
-	apiKey       string
-	jwtToken     string
-	jwtExpiresAt time.Time
-	jwtUsername  string
+	mu             sync.RWMutex
+	refreshMu      sync.Mutex
+	mode           Mode
+	baseURL        string
+	username       string
+	password       string
+	totpSecret     string
+	oneTimeCode    string
+	desktopKey     string
+	hostedProvider TokenProvider
+	apiKey         string
+	jwtToken       string
+	jwtExpiresAt   time.Time
+	jwtUsername    string
 }
 
 // NewManager creates an unconfigured authentication manager.
@@ -88,6 +93,7 @@ func (m *Manager) ConfigureDesktopSession(baseURL, secret string) {
 	m.mode = ModeDesktopSession
 	m.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	m.desktopKey = strings.TrimSpace(secret)
+	m.hostedProvider = nil
 	m.username = ""
 	m.password = ""
 	m.totpSecret = ""
@@ -96,6 +102,33 @@ func (m *Manager) ConfigureDesktopSession(baseURL, secret string) {
 	m.jwtToken = ""
 	m.jwtExpiresAt = time.Time{}
 	m.jwtUsername = ""
+}
+
+// ConfigureHosted switches authentication to a hosted daemon that can mint fresh Dashboard JWTs.
+func (m *Manager) ConfigureHosted(baseURL string, provider TokenProvider) error {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return fmt.Errorf("base URL is required")
+	}
+	if provider == nil {
+		return fmt.Errorf("hosted token provider is required")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mode = ModeHosted
+	m.baseURL = baseURL
+	m.hostedProvider = provider
+	m.desktopKey = ""
+	m.username = ""
+	m.password = ""
+	m.totpSecret = ""
+	m.oneTimeCode = ""
+	m.apiKey = ""
+	m.jwtToken = ""
+	m.jwtExpiresAt = time.Time{}
+	m.jwtUsername = ""
+	return nil
 }
 
 // ConfigureAttach switches authentication to Attach mode (JWT, username/password, or API Key).
@@ -110,6 +143,7 @@ func (m *Manager) ConfigureAttach(opts AttachOptions) error {
 
 	m.baseURL = baseURL
 	m.desktopKey = ""
+	m.hostedProvider = nil
 	m.username = strings.TrimSpace(opts.Username)
 	m.password = opts.Password
 	m.totpSecret = strings.TrimSpace(opts.TOTPSecret)
@@ -146,6 +180,7 @@ func (m *Manager) Reset() {
 	m.totpSecret = ""
 	m.oneTimeCode = ""
 	m.desktopKey = ""
+	m.hostedProvider = nil
 	m.apiKey = ""
 	m.jwtToken = ""
 	m.jwtExpiresAt = time.Time{}
@@ -161,7 +196,7 @@ func (m *Manager) Status() Status {
 		Mode:          m.mode,
 		BaseURL:       m.baseURL,
 		Username:      m.jwtUsername,
-		FullPrivilege: m.mode == ModeDesktopSession || m.mode == ModePassword || m.mode == ModeJWT,
+		FullPrivilege: m.mode == ModeDesktopSession || m.mode == ModeHosted || m.mode == ModePassword || m.mode == ModeJWT,
 	}
 	if st.Username == "" {
 		st.Username = m.username
@@ -171,7 +206,7 @@ func (m *Manager) Status() Status {
 		st.HasToken = m.apiKey != ""
 		st.FullPrivilege = false
 		st.Note = "API Key mode cannot access JWT-only scopes (system/logs/trace/stats/tool/kb); use username/password or Managed mode for full auditing."
-	case ModeDesktopSession, ModePassword, ModeJWT:
+	case ModeDesktopSession, ModeHosted, ModePassword, ModeJWT:
 		st.HasToken = m.jwtToken != ""
 		if !m.jwtExpiresAt.IsZero() {
 			exp := m.jwtExpiresAt
@@ -232,7 +267,7 @@ func (m *Manager) header(ctx context.Context, forceRefresh bool, failedHeader st
 			return "", "", fmt.Errorf("pre-configured JWT rejected (401); reconnect with fresh JWT or username/password")
 		}
 		return "Authorization", "Bearer " + token, nil
-	case ModeDesktopSession, ModePassword:
+	case ModeDesktopSession, ModeHosted, ModePassword:
 		if !forceRefresh && token != "" && (expires.IsZero() || time.Until(expires) > 5*time.Minute) {
 			return "Authorization", "Bearer " + token, nil
 		}
@@ -252,6 +287,7 @@ func (m *Manager) refreshSingleFlight(ctx context.Context, forceRefresh bool, fa
 	curToken := m.jwtToken
 	expires := m.jwtExpiresAt
 	desktopKey := m.desktopKey
+	hostedProvider := m.hostedProvider
 	username := m.username
 	password := m.password
 	totpSecret := m.totpSecret
@@ -275,6 +311,11 @@ func (m *Manager) refreshSingleFlight(ctx context.Context, forceRefresh bool, fa
 	switch mode {
 	case ModeDesktopSession:
 		newToken, user, err = m.exchangeDesktopSession(ctx, baseURL, desktopKey)
+	case ModeHosted:
+		if hostedProvider == nil {
+			return "", "", fmt.Errorf("hosted token provider is not configured")
+		}
+		newToken, user, err = hostedProvider(ctx)
 	case ModePassword:
 		code := oneTimeCode
 		if code == "" && totpSecret != "" {
