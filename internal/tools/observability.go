@@ -195,7 +195,7 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				return nil, fmt.Errorf("failed to fetch logs: %s", apiErrMsg)
 			}
 
-			entries := logs.Process(logs.Normalize(rawEntries), logs.Options{
+			entries, matched := logs.Process(logs.Normalize(rawEntries), logs.Options{
 				View:        view,
 				FilterNoise: filterNoise,
 				Level:       level,
@@ -204,11 +204,13 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				Redact:      doRedact,
 			})
 			res := map[string]any{
-				"source":      source,
-				"view":        view,
-				"total_count": len(rawEntries),
-				"count":       len(entries),
-				"logs":        entries,
+				"source":        source,
+				"view":          view,
+				"total_count":   len(rawEntries),
+				"window_count":  len(rawEntries),
+				"matched_count": matched,
+				"count":         len(entries),
+				"logs":          entries,
 			}
 			if apiErrMsg != "" {
 				res["api_warning"] = apiErrMsg

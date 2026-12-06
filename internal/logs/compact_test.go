@@ -10,12 +10,15 @@ func TestCompactLogsFilterAndDedup(t *testing.T) {
 		map[string]any{"level": "INFO", "time": 4, "data": "Plugin reloaded"},
 	}
 
-	entries := Process(Normalize(raw), Options{
+	entries, matched := Process(Normalize(raw), Options{
 		View:        "compact",
 		FilterNoise: true,
 		Redact:      true,
 		Limit:       20,
 	})
+	if matched != 3 {
+		t.Fatalf("expected 3 matches before compaction, got %d", matched)
+	}
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 compacted entries, got %d: %+v", len(entries), entries)
 	}
