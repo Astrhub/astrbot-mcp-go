@@ -34,21 +34,33 @@ Windows PowerShell：
 
 默认无交互并安装最新 Release：Linux/macOS 安装到 `XDG_BIN_HOME` 或 `~/.local/bin`，Windows 安装到 `$HOME\.local\bin` 并更新用户 PATH。已有安装复用 CLI `upgrade`。环境配置默认关闭，需要时使用 `--configure`（PowerShell 使用 `-Configure`）。
 
-也可以从 [GitHub Releases](https://github.com/Astrhub/astrbot-mcp-go/releases) 下载对应平台压缩包，或在本地构建：
+没有安装 Go 时，也可以直接从 [GitHub Releases](https://github.com/Astrhub/astrbot-mcp-go/releases) 下载：Linux/macOS 提供 `.tar.gz`，Windows 提供 `.exe`。预编译程序可用 `astrbot-mcp version` 查看发布标签，安装脚本会根据 GitHub Release Asset 的 `digest` 校验 SHA256。
+
+使用 Go 1.26.10 或更高版本时，可以用 `go install` 安装最新发布版：
+
+```bash
+go install github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp@latest
+```
+
+要固定版本，可将 `@latest` 换成 `@v1.1.0`。用 `go env GOBIN` 查看安装目录；如果输出为空，程序会安装到 `go env GOPATH` 返回的第一个目录下的 `bin` 子目录，通常是 `~/go/bin`。可在 [pkg.go.dev](https://pkg.go.dev/github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp) 查阅模块文档和版本。
+
+`go install` 默认不注入发布标签，因此 `astrbot-mcp version` 显示 `v0.1.0-dev`。运行 `go version -m <可执行文件路径>`，查看 `mod` 行即可确认实际安装的模块版本。
+
+也可以在仓库根目录构建：
+
 ```bash
 go build -o astrbot-mcp ./cmd/astrbot-mcp
 ```
 
-Release 构建会把 Git tag 注入 CLI，可通过 `astrbot-mcp version` 查看。所有发布产物均带对应 tag（Windows 直接提供 `.exe`），SHA256 直接读取 GitHub Release Asset `digest`。
-初始化全局或项目根目录 `.astrbot-mcp/`（自动生成安全 `.gitignore` 与可直接粘贴的 MCP 客户端配置片段）：
+将安装目录加入 `PATH` 后，可以用以下命令在全局或项目根目录初始化 `.astrbot-mcp/`，生成 `.gitignore` 和 MCP 客户端配置片段。从当前目录运行本地构建的程序时，请使用 `./astrbot-mcp init`。
 
 ```bash
-./astrbot-mcp init --dir /path/to/your/workspace --astrbot-dir /path/to/AstrBot
+astrbot-mcp init --dir /path/to/your/workspace --astrbot-dir /path/to/AstrBot
 ```
 
 ### 2. 可选：手动接入 Agent
 
-安装器只注册全局 `astrbot-mcp` 命令，不会修改 Agent 配置。如果需要接入 Agent，再手动执行：
+安装程序不会修改 Agent 配置。以下示例使用平台安装脚本的默认路径；如果使用 `go install`，请替换为 Go 安装的可执行文件路径。
 
 ```bash
 # Claude Code：注册用户级 MCP
