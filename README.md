@@ -177,6 +177,10 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 `get_logs.window_count` 是本次读取的原始日志条数，`matched_count` 是筛选后、合并重复项前的条数，`count` 是最终返回条数。`total_count` 保留为 `window_count` 的别名。Attach 模式只能查询实例提供的日志窗口。
 
+Managed/Hosted 可用 `get_logs(source: "file")` 搜索当前日志和保留的 Loguru 轮转文件；传 `since`（含）或 `before`（不含）也会选择文件。时间用带时区的 RFC3339，可与 `level`、`query`、`limit` 一起使用。`scanned_count` 是扫描的记录数，`window_count` 是时间窗内的记录数，多行异常按一条记录计算。
+
+文件查询只读取实例 `data` 目录内配置的日志，不接受调用者提供的路径。Hosted 由守护进程读取，需要支持文件查询的守护进程。文件日志未启用、不可读或来源为 Attach 时会返回原因，不会拿尾部窗口代替。返回上限为 1,000 条、1 MiB 正文，触及字节上限时返回 `output_limited`；文件日志默认脱敏，取消脱敏需要 `full` 档。
+
 ## CLI 子命令
 
 - `astrbot-mcp [flags]`：以 stdio 模式启动 MCP Server。

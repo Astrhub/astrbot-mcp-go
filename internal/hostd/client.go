@@ -1,6 +1,7 @@
 package hostd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Astrhub/astrbot-mcp-go/internal/logs"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
 )
 
@@ -79,11 +81,22 @@ func (c *Client) Output(ctx context.Context, lines int, stream string) (OutputRe
 	return out, nil
 }
 
+// FileLogs searches retained files on the supervising host rather than on the MCP client's filesystem.
+func (c *Client) FileLogs(ctx context.Context, query logs.FileQuery) (logs.FileResult, error) {
+	var out logs.FileResult
+	body, err := json.Marshal(query)
+	if err != nil {
+		return out, err
+	}
+	err = c.request(ctx, c.httpClient, http.MethodPost, "/file-logs", nil, bytes.NewReader(body), &out)
+	return out, err
+}
+
 // Restart restarts the supervised AstrBot instance inside the host daemon.
 func (c *Client) Restart(ctx context.Context) (HostStatus, error) {
 	hc := &http.Client{Timeout: 120 * time.Second}
 	var out HostStatus
-	if err := c.doJSONWithClient(ctx, hc, http.MethodPost, "/restart", nil, &out); err != nil {
+	if err := c.request(ctx, hc, http.MethodPost, "/restart", nil, nil, &out); err != nil {
 		return HostStatus{}, err
 	}
 	return out, nil
@@ -98,20 +111,23 @@ func (c *Client) Stop(ctx context.Context, shutdownHost bool) error {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values, dst any) error {
-	return c.doJSONWithClient(ctx, c.httpClient, method, path, query, dst)
+	return c.request(ctx, c.httpClient, method, path, query, nil, dst)
 }
 
-func (c *Client) doJSONWithClient(ctx context.Context, hc *http.Client, method, path string, query url.Values, dst any) error {
+func (c *Client) request(ctx context.Context, hc *http.Client, method, path string, query url.Values, body io.Reader, dst any) error {
 	target := c.baseURL + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, nil)
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("host control %s %s: %w", method, path, err)

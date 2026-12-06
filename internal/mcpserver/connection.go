@@ -8,6 +8,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
 	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
+	"github.com/Astrhub/astrbot-mcp-go/internal/logs"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
 	"github.com/Astrhub/astrbot-mcp-go/internal/tools"
 )
@@ -28,14 +29,17 @@ func (r *Runtime) bindConnection(api *client.Client, mode ConnectionMode, host *
 	c.docs = openapi.NewStore(api, cfg.OpenAPIDocURL, cfg.CacheDir, time.Duration(cfg.OpenAPICacheTTL)*time.Second)
 	c.catalog.InstanceChecks = func() map[string]string { return api.Target().ToolChecks }
 	source := ""
+	var fileLogs func(context.Context, logs.FileQuery) (logs.FileResult, error)
 	switch mode {
 	case ConnHosted:
 		source, c.output = "hosted_process_output", host.Output
+		fileLogs = host.FileLogs
 	case ConnManaged, ConnNone:
 		source = "managed_process_output"
 		var started *time.Time
 		if mode == ConnManaged {
 			started = r.Supervisor.Status().StartedAt
+			fileLogs = r.Supervisor.LogFiles().Search
 		}
 		c.output = func(_ context.Context, n int, _ string) (hostd.OutputResponse, error) {
 			status, lines, err := r.Supervisor.ReadOutput(started, n)
@@ -44,6 +48,7 @@ func (r *Runtime) bindConnection(api *client.Client, mode ConnectionMode, host *
 	}
 	tools.RegisterAll(c.catalog, &tools.Deps{
 		Config: cfg, Gate: r.Gate, Client: api, OpenAPI: c.docs, Output: c.output, OutputSource: source,
+		FileLogs: fileLogs,
 	})
 	return c
 }

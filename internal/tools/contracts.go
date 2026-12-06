@@ -138,6 +138,11 @@ func FastAPIChecks(ops map[string][]string, processOutput bool) (map[string]stri
 	checks["get_logs"] = unavailable["get_logs"]["history"]
 	if processOutput {
 		checks["get_logs"] = ""
+	} else {
+		if unavailable["get_logs"] == nil {
+			unavailable["get_logs"] = make(map[string]string)
+		}
+		unavailable["get_logs"]["file"] = "file log search requires a Managed or Hosted instance"
 	}
 	return checks, unavailable
 }
