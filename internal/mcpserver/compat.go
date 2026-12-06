@@ -98,6 +98,7 @@ func attachHandshake(ctx context.Context, api *client.Client, opts auth.AttachOp
 }
 
 func (r *Runtime) publishConnection(ctx context.Context, api *client.Client, mode ConnectionMode, host *hostd.Client, running bool, result map[string]any) {
+	c := r.bindConnection(api, mode, host)
 	target := api.Target()
 	if target.Version == "" {
 		target.Version, _ = serverVersion(result["versions"])
@@ -107,19 +108,18 @@ func (r *Runtime) publishConnection(ctx context.Context, api *client.Client, mod
 	case !running:
 		target.CatalogWarning = "instance is stopped; endpoint availability has not been checked"
 	case target.Quart:
-		target.ToolChecks = tools.QuartChecks(r.Catalog)
+		target.ToolChecks = tools.QuartChecks(c.catalog)
 	default:
-		ops, err := r.OpenAPI.LiveOperations(ctx, api)
+		ops, err := c.docs.LiveOperations(ctx, api)
 		if err != nil {
 			target.CatalogWarning = err.Error()
 		} else {
 			target.ToolChecks = tools.FastAPIChecks(ops)
 		}
 	}
+	api.SetTarget(target)
 	r.mu.Lock()
-	r.setTargetLocked(target)
-	r.hostClient = host
-	r.connMode = mode
+	r.setConnectionLocked(c)
 	r.mu.Unlock()
 	result["base_url"] = target.BaseURL
 	result["connection_mode"] = mode

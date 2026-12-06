@@ -163,6 +163,8 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 连接结果中的 `api_era` 和 `server_version` 表示实际识别的后端。目录里的 `available_on_instance: false` 和 `unavailable_reason` 说明工具为何不适用；多种调用形式只要有一种匹配就可发现。没有核对实例规范时不返回此字段，规范读取失败的原因见 `catalog_warning`。平铺模式的 `tools/list` 会随连接同步移除或恢复工具。
 
+一次工具调用始终使用同一连接的目录、凭据与数据源。切换实例只影响后续调用，不会把已开始的查询或配置写回转到新实例。
+
 `list_traces` 默认补充 `models_used`；只有一个模型来源时也返回 `provider_id` 和 `model`。每页最多查 10 条候选链路，传 `include_model: false` 可跳过详情查询并取最多 100 条。`model` 和 `provider_id` 按同一次调用精确筛选当前页；`candidate_total` 是筛选前的候选总数，空页也应继续使用 `history.cursor`，直到游标为空。
 
 `get_logs.window_count` 是本次读取的原始日志条数，`matched_count` 是筛选后、合并重复项前的条数，`count` 是最终返回条数。`total_count` 保留为 `window_count` 的别名。Attach 模式只能查询实例提供的日志窗口。

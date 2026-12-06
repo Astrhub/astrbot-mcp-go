@@ -414,6 +414,16 @@ func (s *Supervisor) Status() Status {
 	return s.status
 }
 
+// ReadOutput reads status and logs together, rejecting output from a replacement managed process.
+func (s *Supervisor) ReadOutput(started *time.Time, n int) (Status, []OutputLine, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if started != nil && started != s.status.StartedAt {
+		return Status{}, nil, fmt.Errorf("managed AstrBot changed before reading its output")
+	}
+	return s.status, s.buf.tail(n), nil
+}
+
 // TailOutput returns the latest n lines from the child stdout/stderr ring buffer.
 func (s *Supervisor) TailOutput(n int) []OutputLine {
 	return s.buf.tail(n)

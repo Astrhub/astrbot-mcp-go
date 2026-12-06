@@ -4,22 +4,22 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// setTargetLocked updates the HTTP connection and publishes changed flat tools under the runtime lock.
-func (r *Runtime) setTargetLocked(target client.Target) {
-	previous := r.Client.Target().ToolChecks
-	r.Client.SetTarget(target)
+// setConnectionLocked publishes the bound handlers and synchronizes the flat MCP registry.
+func (r *Runtime) setConnectionLocked(c *connection) {
+	previous := r.active.api.Target().ToolChecks
+	checks := c.api.Target().ToolChecks
+	r.active = c
 	if r.flatServer == nil {
 		return
 	}
 	var removed []string
-	for _, def := range r.Catalog.All() {
+	for _, def := range c.catalog.All() {
 		wasVisible := previous[def.Name] == ""
-		visible := target.ToolChecks[def.Name] == ""
+		visible := checks[def.Name] == ""
 		if wasVisible == visible {
 			continue
 		}
@@ -45,7 +45,7 @@ func (r *Runtime) addFlatTool(def engine.ToolDef) {
 		if err != nil {
 			return errorResult(err), nil
 		}
-		out, err := r.Catalog.Call(ctx, r.Gate, r.ensureBackend, def.Name, args)
+		out, err := r.callTool(ctx, def.Name, args)
 		return resultOrError(out, err), nil
 	})
 }

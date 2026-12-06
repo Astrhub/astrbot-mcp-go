@@ -169,25 +169,14 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				}
 			}
 
-			if len(rawEntries) == 0 && d.HostedOutput != nil {
-				out, err := d.HostedOutput(ctx, max(limit*2, 120), "all")
+			if len(rawEntries) == 0 && d.Output != nil {
+				out, err := d.Output(ctx, max(limit*2, 120), "all")
 				if err != nil {
-					if apiErrMsg != "" {
-						apiErrMsg += "; "
-					}
-					apiErrMsg += "hosted process output: " + err.Error()
-				} else if out != nil {
-					source = "hosted_process_output"
-					rawEntries = append(rawEntries, processOutputLogEntries(out.Lines)...)
+					return nil, fmt.Errorf("read %s: %w", d.OutputSource, err)
 				}
-			}
-
-			// Fallback to managed process stdout/stderr if backend is unavailable or crashed.
-			if len(rawEntries) == 0 && d.Supervisor != nil {
-				tail := d.Supervisor.TailOutput(max(limit*2, 120))
-				if len(tail) > 0 {
-					source = "managed_process_output"
-					rawEntries = append(rawEntries, processOutputLogEntries(tail)...)
+				if len(out.Lines) > 0 || apiErrMsg == "" {
+					source = d.OutputSource
+					rawEntries = processOutputLogEntries(out.Lines)
 				}
 			}
 
@@ -238,28 +227,16 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 			stream := engine.ArgString(args, "stream", "all")
 			query := engine.ArgString(args, "query", "")
 
-			if d.HostedOutput != nil {
-				out, err := d.HostedOutput(ctx, max(n*2, 200), stream)
-				if err != nil {
-					return nil, err
-				}
-				if out != nil {
-					filtered := filterProcessOutput(out.Lines, n, stream, query)
-					return map[string]any{
-						"status": out.Status,
-						"count":  len(filtered),
-						"lines":  filtered,
-					}, nil
-				}
-			}
-
-			if d.Supervisor == nil {
+			if d.Output == nil {
 				return map[string]any{"running": false, "lines": []any{}}, nil
 			}
-			all := d.Supervisor.TailOutput(max(n*2, 200))
-			filtered := filterProcessOutput(all, n, stream, query)
+			out, err := d.Output(ctx, max(n*2, 200), stream)
+			if err != nil {
+				return nil, err
+			}
+			filtered := filterProcessOutput(out.Lines, n, stream, query)
 			return map[string]any{
-				"status": d.Supervisor.Status(),
+				"status": out.Status,
 				"count":  len(filtered),
 				"lines":  filtered,
 			}, nil

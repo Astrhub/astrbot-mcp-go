@@ -107,10 +107,9 @@ func (r *Runtime) connectHostedRecord(ctx context.Context, rec hostd.Record, inf
 }
 
 func (r *Runtime) resetConnection() {
+	c := r.bindConnection(r.newConnection(""), ConnNone, nil)
 	r.mu.Lock()
-	r.setTargetLocked(r.newConnection("").Target())
-	r.hostClient = nil
-	r.connMode = ConnNone
+	r.setConnectionLocked(c)
 	r.mu.Unlock()
 }
 

@@ -46,7 +46,7 @@ func TestAttachQuartRequiresVerifiedLegacyVersion(t *testing.T) {
 			ctx := context.Background()
 			_, err := rt.ConnectAttach(ctx, map[string]any{"url": srv.URL, "jwt": "test-session"})
 			if version != "4.25.2" {
-				if err == nil || rt.Client.BaseURL() != "" {
+				if err == nil || rt.current().api.BaseURL() != "" {
 					t.Fatal("an unverified Quart instance remained connected")
 				}
 				return
@@ -54,10 +54,10 @@ func TestAttachQuartRequiresVerifiedLegacyVersion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rt.Catalog.Call(ctx, rt.Gate, rt.ensureBackend, "get_system_stats", nil); err != nil {
+			if _, err := rt.callTool(ctx, "get_system_stats", nil); err != nil {
 				t.Fatal(err)
 			}
-			if hits := rt.Catalog.Search("list_agent_configs", "", rt.Gate, true, 50, false, false); hits.MatchedCount != 0 {
+			if hits := rt.current().catalog.Search("list_agent_configs", "", rt.Gate, true, 50, false, false); hits.MatchedCount != 0 {
 				for _, hit := range hits.Results {
 					if hit.Name == "list_agent_configs" {
 						t.Fatal("missing Quart tool advertised as available")
@@ -122,17 +122,17 @@ func TestCatalogChecksLiveMethodAndRequiredQueryOnReconnect(t *testing.T) {
 		if flatHas(name) {
 			t.Fatalf("unsupported %s is still in tools/list", name)
 		}
-		hit := rt.Catalog.Search(name, "", rt.Gate, false, 1, false, false).Results[0]
+		hit := rt.current().catalog.Search(name, "", rt.Gate, false, 1, false, false).Results[0]
 		if hit.AvailableInCurrentMode || hit.UnavailableReason == "" {
 			t.Fatalf("incompatible tool advertised: %+v", hit)
 		}
-		if _, err := rt.Catalog.Call(ctx, rt.Gate, rt.ensureBackend, name, map[string]any{"umo": "test"}); err == nil {
+		if _, err := rt.callTool(ctx, name, map[string]any{"umo": "test"}); err == nil {
 			t.Fatalf("unexpected success calling %s", name)
 		}
 	}
 	query = "umo"
 	connect()
-	hit := rt.Catalog.Search("get_session_overrides", "", rt.Gate, true, 1, false, false).Results[0]
+	hit := rt.current().catalog.Search("get_session_overrides", "", rt.Gate, true, 1, false, false).Results[0]
 	if hit.Name != "get_session_overrides" || hit.AvailableOnInstance == nil || !*hit.AvailableOnInstance {
 		t.Fatalf("stale instance contract: %+v", hit)
 	}

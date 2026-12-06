@@ -152,7 +152,7 @@ func (c *Catalog) categories(gate *capability.Gate, checks map[string]string) []
 func (c *Catalog) Call(
 	ctx context.Context,
 	gate *capability.Gate,
-	ensureBackend func(context.Context) error,
+	loadBackend func(context.Context) (*Catalog, error),
 	name string,
 	args map[string]any,
 ) (any, error) {
@@ -165,7 +165,7 @@ func (c *Catalog) Call(
 			return nil, err
 		}
 	}
-	if reason := c.checks()[name]; reason != "" {
+	if reason := c.checks()[def.Name]; reason != "" {
 		return nil, &UnavailableError{Tool: name, Reason: reason}
 	}
 	if args == nil {
@@ -174,13 +174,12 @@ func (c *Catalog) Call(
 	if err := ValidateArgs(def, args); err != nil {
 		return nil, err
 	}
-	if def.RequiresBackend && ensureBackend != nil {
-		if err := ensureBackend(ctx); err != nil {
+	if def.RequiresBackend && loadBackend != nil {
+		connected, err := loadBackend(ctx)
+		if err != nil {
 			return nil, err
 		}
-		if reason := c.checks()[name]; reason != "" {
-			return nil, &UnavailableError{Tool: name, Reason: reason}
-		}
+		return connected.Call(ctx, gate, nil, def.Name, args)
 	}
 	return def.Handler(ctx, args)
 }

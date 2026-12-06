@@ -11,16 +11,18 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
 	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
-	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
 )
+
+// ProcessOutput reads output from the process associated with a tool catalog.
+type ProcessOutput func(ctx context.Context, lines int, stream string) (hostd.OutputResponse, error)
 
 // Deps bundles shared runtime dependencies for all domain tools.
 type Deps struct {
 	Config       *config.Config
 	Gate         *capability.Gate
 	Client       *client.Client
-	Supervisor   *supervisor.Supervisor
-	HostedOutput func(ctx context.Context, lines int, stream string) (*hostd.OutputResponse, error)
+	Output       ProcessOutput
+	OutputSource string
 	OpenAPI      *openapi.Store
 }
 
