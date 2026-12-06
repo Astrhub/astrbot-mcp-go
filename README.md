@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **零插件直连**：AstrBot 4.26 起使用原生 `/api/v1/*`。连接时根据实例的实时 OpenAPI 核对工具所需的方法、路径和必填查询参数。旧版 Quart Dashboard 通过版本核验后可用密码或 JWT 接入（已实测 4.25.2），仅提供 `get_system_stats` 和 `list_conversations` 两项业务查询。
+- **零插件直连**：AstrBot 4.26 起使用原生 `/api/v1/*`。连接时根据实例的实时 OpenAPI 核对工具所需的方法、路径和必填查询参数。旧版 Quart Dashboard 通过版本核验后可用密码或 JWT 接入（实测 4.25.2）；接入需要登录前可读的就绪接口，4.10.2 不具备此条件。Quart 模式只提供 `get_system_stats` 和 `list_conversations` 两项业务查询。
 - **三种连接模式与 Dashboard JWT**：
   - **Managed 托管模式**：MCP 加载时默认不拉起子进程，按需通过 `start_astrbot` 启动本地 AstrBot，自动注入 `ASTRBOT_DESKTOP_MANAGED=1` 与随机 256 位 `ASTRBOT_DESKTOP_SESSION_SECRET`，通过 `/api/v1/auth/desktop-session` 免密换取满血 Dashboard JWT；支持单实例 lockfile 冲突保护、跨平台防孤儿（Windows Job Object / Linux `Pdeathsig` + 进程组）与崩溃 stdout/stderr 环形捕获。
   - **Hosted 常驻模式**：通过 `start_astrbot(persist=true)` 或 `astrbot-mcp host start` 启动独立 host daemon，AstrBot 生命周期不随 MCP 会话结束；支持按 `host_id`、`host_name` 或目录重新接管，控制 token 仅保存在权限为 `0600` 的注册表中，进程停止后仍可读取环形输出并重启。
@@ -169,7 +169,7 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 并发连接或断开时，以较晚的显式请求为准；被取代的握手不会发布连接或改变权限档位。多个工具同时触发按需连接时共用正在进行的连接。
 
-`list_traces` 默认补充 `models_used`；只有一个模型来源时也返回 `provider_id` 和 `model`。每页最多查 10 条候选链路，传 `include_model: false` 可跳过详情查询并取最多 100 条。`model` 和 `provider_id` 按同一次调用精确筛选当前页；`candidate_total` 是筛选前的候选总数，空页也应继续使用 `history.cursor`，直到游标为空。
+`list_traces` 默认合并摘要、详情、span 和事件中的模型归属，去重后返回 `models_used`；只有一个模型来源时也返回 `provider_id` 和 `model`。每页最多查 10 条候选链路，传 `include_model: false` 可跳过详情查询并取最多 100 条。`model` 和 `provider_id` 按同一次调用精确筛选当前页；`candidate_total` 是筛选前的候选总数，空页也应继续使用 `history.cursor`，直到游标为空。
 
 `get_logs.window_count` 是本次读取的原始日志条数，`matched_count` 是筛选后、合并重复项前的条数，`count` 是最终返回条数。`total_count` 保留为 `window_count` 的别名。Attach 模式只能查询实例提供的日志窗口。
 

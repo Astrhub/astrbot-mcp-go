@@ -82,7 +82,15 @@ func listTraces(ctx context.Context, api *client.Client, args map[string]any) (a
 				unattributed++
 			}
 			if len(models) == 1 {
-				row["provider_id"], row["model"] = models[0].Provider, models[0].Model
+				if models[0].Provider != "" {
+					row["provider_id"] = models[0].Provider
+				}
+				if models[0].Model != "" {
+					row["model"] = models[0].Model
+				}
+			} else if len(models) > 1 {
+				delete(row, "provider_id")
+				delete(row, "model")
 			}
 			if !filtered || slices.ContainsFunc(models, func(m traceModel) bool {
 				return (model == "" || m.Model == model) && (provider == "" || m.Provider == provider)
@@ -107,34 +115,30 @@ func listTraces(ctx context.Context, api *client.Client, args map[string]any) (a
 }
 
 func traceAttributions(ctx context.Context, api *client.Client, row map[string]any) ([]traceModel, error) {
-	if m := modelFields(row); m != (traceModel{}) {
-		return []traceModel{m}, nil
+	var models []traceModel
+	collect := func(node map[string]any) {
+		models = addTraceModel(models, modelFields(node))
+		models = addTraceModel(models, attributedModel(node))
 	}
-	if m := attributedModel(row); m != (traceModel{}) {
-		return []traceModel{m}, nil
-	}
-	if row["has_models"] != true {
+	collect(row)
+	if row["has_models"] != true && len(models) == 0 {
 		return nil, nil
 	}
 	id, _ := row["trace_id"].(string)
 	if !traceIDPattern.MatchString(id) {
-		return nil, fmt.Errorf("invalid trace ID in history page")
+		return models, fmt.Errorf("invalid trace ID in history page")
 	}
 	raw, err := api.DoJSON(ctx, http.MethodGet, "/api/v1/trace/"+id, nil, nil, client.RequestOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("read model attribution for trace %s: %w", id, err)
+		return models, fmt.Errorf("read model attribution for trace %s: %w", id, err)
 	}
 	detail, _ := raw.(map[string]any)
 	spans, ok := detail["spans"].([]any)
 	if !ok {
-		return nil, fmt.Errorf("invalid trace detail for %s", id)
+		return models, fmt.Errorf("invalid trace detail for %s", id)
 	}
-	var models []traceModel
-	collect := func(node map[string]any) {
-		if m := attributedModel(node); m != (traceModel{}) && !slices.Contains(models, m) {
-			models = append(models, m)
-		}
-	}
+	root, _ := detail["trace"].(map[string]any)
+	collect(root)
 	for _, item := range spans {
 		span, _ := item.(map[string]any)
 		collect(span)
@@ -145,6 +149,18 @@ func traceAttributions(ctx context.Context, api *client.Client, row map[string]a
 		}
 	}
 	return models, nil
+}
+
+// covers reports whether this observation contains all the fields of another observation.
+func (m traceModel) covers(other traceModel) bool {
+	return (other.Provider == "" || other.Provider == m.Provider) && (other.Model == "" || other.Model == m.Model)
+}
+
+func addTraceModel(models []traceModel, m traceModel) []traceModel {
+	if m == (traceModel{}) || slices.ContainsFunc(models, func(existing traceModel) bool { return existing.covers(m) }) {
+		return models
+	}
+	return append(slices.DeleteFunc(models, m.covers), m)
 }
 
 func attributedModel(node map[string]any) traceModel {

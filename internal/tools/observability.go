@@ -270,7 +270,7 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 			"plugins":       map[string]any{"type": "boolean", "description": "Only return traces involving plugin execution."},
 		}, nil),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return listTraces(ctx, d.Client.Snapshot(), args)
+			return listTraces(ctx, d.Client, args)
 		},
 	})
 
