@@ -274,50 +274,19 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 		Keywords:        []string{"trace", "span", "errors", "plugins", "models", "audit"},
 		RequiresBackend: true,
 		InputSchema: engine.ObjectSchema(map[string]any{
-			"limit":   map[string]any{"type": "integer", "description": "Page size 1..100 (default 30)."},
-			"page":    map[string]any{"type": "integer", "description": "Page number (default 1)."},
-			"cursor":  map[string]any{"type": "string", "description": "Optional pagination cursor."},
-			"query":   map[string]any{"type": "string", "description": "Search text inside traces."},
-			"errors":  map[string]any{"type": "boolean", "description": "Only return traces containing errors."},
-			"models":  map[string]any{"type": "boolean", "description": "Only return traces involving LLM calls."},
-			"plugins": map[string]any{"type": "boolean", "description": "Only return traces involving plugin execution."},
+			"limit":         map[string]any{"type": "integer", "description": "Candidate page size: up to 10 with model attribution, or 100 without it (default 30 before clamping)."},
+			"page":          map[string]any{"type": "integer", "description": "One-based page; use page 1 with a cursor."},
+			"cursor":        map[string]any{"type": "string", "description": "Continue from history.cursor, even if the previous model-filtered page had no matches."},
+			"include_model": map[string]any{"type": "boolean", "description": "Include model attribution; disable to skip trace detail lookups (default true)."},
+			"model":         map[string]any{"type": "string", "description": "Keep traces using this exact model on the candidate page; implies include_model."},
+			"provider_id":   map[string]any{"type": "string", "description": "Keep traces using this provider on the candidate page; implies include_model."},
+			"query":         map[string]any{"type": "string", "description": "Search text inside traces."},
+			"errors":        map[string]any{"type": "boolean", "description": "Only return traces containing errors."},
+			"models":        map[string]any{"type": "boolean", "description": "Only return traces involving LLM calls."},
+			"plugins":       map[string]any{"type": "boolean", "description": "Only return traces involving plugin execution."},
 		}, nil),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			limit := engine.ArgInt(args, "limit", 30)
-			if limit < 1 {
-				limit = 1
-			}
-			if limit > 100 {
-				limit = 100
-			}
-			q := map[string]string{
-				"limit": strconv.Itoa(limit),
-				"page":  strconv.Itoa(max(engine.ArgInt(args, "page", 1), 1)),
-			}
-			if cur := engine.ArgString(args, "cursor", ""); cur != "" {
-				q["cursor"] = cur
-			}
-			if kw := engine.ArgString(args, "query", ""); kw != "" {
-				q["query"] = kw
-			}
-			if engine.ArgBool(args, "errors", false) {
-				q["errors"] = "true"
-			}
-			if engine.ArgBool(args, "models", false) {
-				q["models"] = "true"
-			}
-			if engine.ArgBool(args, "plugins", false) {
-				q["plugins"] = "true"
-			}
-			history, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/trace/history", q, nil, client.RequestOptions{})
-			if err != nil {
-				return nil, err
-			}
-			settings, _ := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/trace/settings", nil, nil, client.RequestOptions{})
-			return map[string]any{
-				"settings": settings,
-				"history":  history,
-			}, nil
+			return listTraces(ctx, d.Client.Snapshot(), args)
 		},
 	})
 
