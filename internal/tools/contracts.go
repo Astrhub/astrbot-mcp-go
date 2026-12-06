@@ -21,6 +21,7 @@ var fastAPIRoutes = map[string][]string{
 	"list_chat_sessions":       {"GET /chat/sessions"},
 	"get_chat_session":         {"GET /chat/sessions/{session_id}"},
 	"list_conversations":       {"GET /conversations"},
+	"get_conversation":         {"GET /conversations", "GET /conversations/{conversation_id}"},
 	"list_active_sessions":     {"GET /sessions/active-umos"},
 	"get_session_overrides":    {"GET /sessions/overrides"},
 	"send_im_message":          {"POST /im/messages"},
@@ -100,12 +101,13 @@ var fastAPIActions = map[string]map[string][]string{
 }
 
 var suppliedQueries = map[string][]string{
-	"GET /sessions/overrides":     {"umo"},
-	"DELETE /mcp/servers/by-name": {"server_name"},
-	"GET /conversations":          {"page", "page_size", "include_history"},
-	"GET /trace/history":          {"page", "limit"},
-	"GET /stats":                  {"offset_sec"},
-	"GET /stats/provider-tokens":  {"days"},
+	"GET /sessions/overrides":              {"umo"},
+	"DELETE /mcp/servers/by-name":          {"server_name"},
+	"GET /conversations":                   {"page", "page_size", "include_history"},
+	"GET /conversations/{conversation_id}": {"user_id"},
+	"GET /trace/history":                   {"page", "limit"},
+	"GET /stats":                           {"offset_sec"},
+	"GET /stats/provider-tokens":           {"days"},
 }
 
 // FastAPIChecks keeps partial tools visible and records the individual actions they cannot serve.
@@ -176,7 +178,7 @@ func QuartChecks(cat *engine.Catalog) map[string]string {
 	checks := make(map[string]string)
 	for _, def := range cat.All() {
 		switch def.Name {
-		case "list_conversations", "get_system_stats":
+		case "list_conversations", "get_conversation", "get_system_stats":
 			checks[def.Name] = ""
 		case "get_openapi_endpoint", "search_openapi", "get_process_output":
 			// These tools can work without an AstrBot HTTP endpoint.

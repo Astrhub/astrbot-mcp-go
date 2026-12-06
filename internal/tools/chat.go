@@ -250,56 +250,7 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		},
 	})
 
-	cat.Register(engine.ToolDef{
-		Name:            "list_conversations",
-		Category:        "chat",
-		Summary:         "List stored LLM conversations across platforms with search and pagination (审计跨平台历史对话记录).",
-		MinMode:         capability.ModeAudit,
-		Risk:            engine.RiskRead,
-		Aliases:         []string{"conversations"},
-		Keywords:        []string{"conversation", "history", "chat", "audit"},
-		RequiresBackend: true,
-		InputSchema: engine.ObjectSchema(map[string]any{
-			"page":            map[string]any{"type": "integer", "description": "Page number (default 1)."},
-			"page_size":       map[string]any{"type": "integer", "description": "Items per page (1..100, default 20)."},
-			"search":          map[string]any{"type": "string", "description": "Optional search keyword."},
-			"platform":        map[string]any{"type": "string", "description": "Platform ID or comma-separated platform IDs."},
-			"include_history": map[string]any{"type": "boolean", "description": "Include message history (default false)."},
-		}, nil),
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			includeHistory := engine.ArgBool(args, "include_history", false)
-			q := map[string]string{
-				"page":            strconv.Itoa(max(engine.ArgInt(args, "page", 1), 1)),
-				"page_size":       strconv.Itoa(min(max(engine.ArgInt(args, "page_size", 20), 1), 100)),
-				"include_history": strconv.FormatBool(includeHistory),
-			}
-			if s := engine.ArgString(args, "search", ""); s != "" {
-				q["search"] = s
-			}
-			if p := engine.ArgString(args, "platform", ""); p != "" {
-				q["platforms"] = p
-			}
-			data, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/conversations", q, nil, client.RequestOptions{})
-			if err != nil {
-				return nil, err
-			}
-			page, _ := data.(map[string]any)
-			rows, ok := page["conversations"].([]any)
-			if !ok {
-				return nil, errors.New("invalid conversation page; try a smaller page_size")
-			}
-			if !includeHistory {
-				for _, row := range rows {
-					conversation, ok := row.(map[string]any)
-					if !ok {
-						return nil, errors.New("invalid conversation metadata")
-					}
-					delete(conversation, "history")
-				}
-			}
-			return page, nil
-		},
-	})
+	registerConversations(cat, d)
 
 	cat.Register(engine.ToolDef{
 		Name:            "list_active_sessions",
