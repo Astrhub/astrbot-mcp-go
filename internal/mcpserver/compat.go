@@ -117,7 +117,7 @@ func (r *Runtime) publishConnection(ctx context.Context, api *client.Client, mod
 		}
 	}
 	r.mu.Lock()
-	r.Client.SetTarget(target)
+	r.setTargetLocked(target)
 	r.hostClient = host
 	r.connMode = mode
 	r.mu.Unlock()

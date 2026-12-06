@@ -48,6 +48,7 @@ type Runtime struct {
 	mu         sync.Mutex
 	hostClient *hostd.Client
 	connMode   ConnectionMode
+	flatServer *mcp.Server
 }
 
 // NewRuntime initializes all runtime components from the resolved configuration.
@@ -131,22 +132,15 @@ func (r *Runtime) BuildServer() *mcp.Server {
 	r.registerTopLevelTools(srv)
 
 	if r.Config.ToolExposure == "all" {
+		r.mu.Lock()
+		r.flatServer = srv
+		checks := r.Client.Target().ToolChecks
 		for _, def := range r.Catalog.All() {
-			toolDef := def
-			srv.AddTool(&mcp.Tool{
-				Name:        toolDef.Name,
-				Description: fmt.Sprintf("[%s | min:%s] %s", toolDef.Category, toolDef.MinMode, toolDef.Summary),
-				InputSchema: toolDef.InputSchema,
-				Annotations: toolAnnotations(toolDef.Risk),
-			}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				args, err := decodeArgs(req)
-				if err != nil {
-					return errorResult(err), nil
-				}
-				out, err := r.Catalog.Call(ctx, r.Gate, r.ensureBackend, toolDef.Name, args)
-				return resultOrError(out, err), nil
-			})
+			if checks[def.Name] == "" {
+				r.addFlatTool(def)
+			}
 		}
+		r.mu.Unlock()
 	}
 
 	return srv
