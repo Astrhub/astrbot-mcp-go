@@ -35,8 +35,9 @@ func (r *Runtime) setConnectionLocked(c *connection) {
 }
 
 func (r *Runtime) addFlatTool(def engine.ToolDef) {
+	name := def.Name
 	r.flatServer.AddTool(&mcp.Tool{
-		Name:        def.Name,
+		Name:        name,
 		Description: fmt.Sprintf("[%s | min:%s] %s", def.Category, def.MinMode, def.Summary),
 		InputSchema: def.InputSchema,
 		Annotations: toolAnnotations(def.Risk),
@@ -45,7 +46,7 @@ func (r *Runtime) addFlatTool(def engine.ToolDef) {
 		if err != nil {
 			return errorResult(err), nil
 		}
-		out, err := r.callTool(ctx, def.Name, args)
+		out, err := r.callTool(ctx, name, args)
 		return resultOrError(out, err), nil
 	})
 }

@@ -131,12 +131,16 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 		}
 	}
 	all := mustCallTool(t, cs, "search_tools", map[string]any{"top_k": 1000, "include_schema": false})
+	if all.IsError {
+		t.Fatalf("full catalog search failed: %s", firstText(all))
+	}
 	var catalog struct {
 		Total   int `json:"total_tools"`
 		Results []map[string]any
 	}
-	if err := json.Unmarshal([]byte(firstText(all)), &catalog); err != nil || len(catalog.Results) != catalog.Total {
-		t.Fatalf("incomplete catalog: %d/%d, err=%v", len(catalog.Results), catalog.Total, err)
+	wantCount := len(rt.current().catalog.All())
+	if err := json.Unmarshal([]byte(firstText(all)), &catalog); err != nil || wantCount == 0 || catalog.Total != wantCount || len(catalog.Results) != wantCount {
+		t.Fatalf("catalog has %d results, reports %d, registered %d, err=%v", len(catalog.Results), catalog.Total, wantCount, err)
 	}
 
 	// 3. Audit mode allows list_plugins & search_openapi, rejects reload_plugin.
