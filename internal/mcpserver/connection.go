@@ -63,10 +63,12 @@ func (r *Runtime) callTool(ctx context.Context, name string, args map[string]any
 }
 
 func (r *Runtime) loadCatalog(ctx context.Context) (*engine.Catalog, error) {
-	if err := r.ensureBackend(ctx); err != nil {
+	_, c, err := r.change(ctx, true, "", nil, func(ctx context.Context, _ map[string]any) (any, error) {
+		return r.autoConnect(ctx, "lazy")
+	})
+	if err != nil {
 		return nil, err
 	}
-	c := r.current()
 	if c.api.BaseURL() == "" {
 		return nil, fmt.Errorf("AstrBot was disconnected before the tool could run")
 	}

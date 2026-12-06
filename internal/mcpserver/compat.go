@@ -97,7 +97,7 @@ func attachHandshake(ctx context.Context, api *client.Client, opts auth.AttachOp
 	return map[string]any{"versions": versions, "start_time": startTime}, nil
 }
 
-func (r *Runtime) publishConnection(ctx context.Context, api *client.Client, mode ConnectionMode, host *hostd.Client, running bool, result map[string]any) {
+func (r *Runtime) publishConnection(ctx context.Context, api *client.Client, mode ConnectionMode, host *hostd.Client, running bool, result map[string]any) (any, error) {
 	c := r.bindConnection(api, mode, host)
 	target := api.Target()
 	if target.Version == "" {
@@ -119,13 +119,23 @@ func (r *Runtime) publishConnection(ctx context.Context, api *client.Client, mod
 	}
 	api.SetTarget(target)
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
+	}
+	op := r.changing
+	if op.mode != "" && op.modeEpoch == r.modeEpoch {
+		if _, err := r.Gate.SetMode(op.mode, op.reason); err != nil {
+			return nil, err
+		}
+	}
 	r.setConnectionLocked(c)
-	r.mu.Unlock()
 	result["base_url"] = target.BaseURL
 	result["connection_mode"] = mode
 	result["capability_mode"] = r.Gate.Current()
 	result["auth"] = target.Auth.Status()
 	instanceFields(result, target)
+	return result, nil
 }
 
 func instanceFields(out map[string]any, target client.Target) {

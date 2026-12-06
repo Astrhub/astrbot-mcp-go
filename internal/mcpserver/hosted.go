@@ -6,19 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/auth"
-	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
 	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
 )
 
-// Connect prefers a matching hosted instance unless an explicit AstrBot URL requires Attach mode.
-func (r *Runtime) Connect(ctx context.Context, args map[string]any) (any, error) {
+// connect prefers a matching hosted instance unless an explicit AstrBot URL requires Attach mode.
+func (r *Runtime) connect(ctx context.Context, args map[string]any) (any, error) {
 	if engine.ArgString(args, "host_id", "") != "" || engine.ArgString(args, "host_name", "") != "" {
-		return r.ConnectHosted(ctx, args)
+		return r.connectHosted(ctx, args)
 	}
 	if !engine.ArgHas(args, "url") {
 		out, connected, err := r.tryConnectHosted(ctx, args)
@@ -26,29 +26,20 @@ func (r *Runtime) Connect(ctx context.Context, args map[string]any) (any, error)
 			return out, err
 		}
 	}
-	return r.ConnectAttach(ctx, args)
+	return r.connectAttach(ctx, args)
 }
 
-// ConnectHosted attaches to a persistent host daemon without exposing its control token.
-func (r *Runtime) ConnectHosted(ctx context.Context, args map[string]any) (any, error) {
+// connectHosted attaches to a persistent host daemon without exposing its control token.
+func (r *Runtime) connectHosted(ctx context.Context, args map[string]any) (any, error) {
 	rec, info, err := r.resolveHosted(ctx, args)
 	if err != nil {
 		return nil, err
-	}
-	if modeStr := engine.ArgString(args, "capability_mode", ""); modeStr != "" {
-		target, err := capability.ParseMode(modeStr)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := r.Gate.SetMode(target, "connect_astrbot"); err != nil {
-			return nil, err
-		}
 	}
 	return r.connectHostedRecord(ctx, rec, info)
 }
 
 func (r *Runtime) tryConnectHosted(ctx context.Context, args map[string]any) (any, bool, error) {
-	out, err := r.ConnectHosted(ctx, args)
+	out, err := r.connectHosted(ctx, args)
 	if errors.Is(err, hostd.ErrNoHosts) {
 		return nil, false, nil
 	}
@@ -102,8 +93,7 @@ func (r *Runtime) connectHostedRecord(ctx context.Context, rec hostd.Record, inf
 	} else {
 		result["warning"] = "The host daemon is alive but AstrBot is stopped; process output remains available and restart_astrbot can start it again."
 	}
-	r.publishConnection(ctx, api, ConnHosted, hostClient, info.Running, result)
-	return result, nil
+	return r.publishConnection(ctx, api, ConnHosted, hostClient, info.Running, result)
 }
 
 func (r *Runtime) resetConnection() {
@@ -141,7 +131,11 @@ func (r *Runtime) startHosted(ctx context.Context, args map[string]any, opts sup
 		}
 	}
 
-	rec, info, err := hostd.StartDetached(ctx, "", hostd.RunOptions{
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// The bounded startup returns the new host's identity so a superseded launch can clean up its own daemon.
+	rec, info, err := hostd.StartDetached(context.WithoutCancel(ctx), "", hostd.RunOptions{
 		Name:        engine.ArgString(args, "host_name", ""),
 		RegistryDir: r.HostRegistry.PrimaryDir(),
 		LockDir:     r.Config.CacheDir,
@@ -152,6 +146,11 @@ func (r *Runtime) startHosted(ctx context.Context, args map[string]any, opts sup
 		return nil, err
 	}
 	out, err := r.connectHostedRecord(ctx, rec, info)
+	if err != nil && ctx.Err() != nil {
+		cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return nil, errors.Join(err, hostd.NewClient(rec.ControlURL, rec.ControlToken).Stop(cleanup, true))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("hosted AstrBot %s started at %s but connection failed (host log: %s): %w", info.ID, info.AstrBotURL, info.LogFile, err)
 	}
@@ -173,6 +172,5 @@ func (r *Runtime) restartHosted(ctx context.Context, hostClient *hostd.Client) (
 	}
 	versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
 	result := map[string]any{"host": status, "instance": status.Process, "versions": versions}
-	r.publishConnection(ctx, api, ConnHosted, hostClient, true, result)
-	return result, nil
+	return r.publishConnection(ctx, api, ConnHosted, hostClient, true, result)
 }

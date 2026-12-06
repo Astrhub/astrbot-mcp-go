@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -97,5 +99,85 @@ func TestProfileReadKeepsOneInstanceAcrossReconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestSlowConnectCannotUndoStopOrNewerConnect(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stop=%t", stop), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			started, release := make(chan struct{}), make(chan struct{})
+			slow := profileInstance(t, "slow", func(r *http.Request) {
+				if r.URL.Path == "/api/v1/openapi.json" {
+					close(started)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+					}
+				}
+			})
+			rt := testRuntime(t)
+			finished := make(chan error, 1)
+			go func() {
+				_, err := rt.ConnectAttach(ctx, map[string]any{"url": slow, "capability_mode": "dev"})
+				finished <- err
+			}()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			want := ""
+			var err error
+			if stop {
+				_, err = rt.Stop(ctx, nil)
+			} else {
+				want = profileInstance(t, "new", nil)
+				_, err = rt.ConnectAttach(ctx, map[string]any{"url": want})
+			}
+			close(release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rt.Gate.Current() != "audit" {
+				t.Fatal("superseded connection changed capability mode")
+			}
+			if err := <-finished; err == nil || rt.current().api.BaseURL() != want {
+				t.Fatalf("obsolete handshake: error=%v, current=%s, want=%s", err, rt.current().api.BaseURL(), want)
+			}
+		})
+	}
+}
+
+func TestLazyToolsShareOneHandshake(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	var handshakes atomic.Int32
+	url := profileInstance(t, "A", func(r *http.Request) {
+		if r.URL.Path == "/api/v1/stats/versions" {
+			handshakes.Add(1)
+		}
+	})
+	rt := testRuntime(t)
+	rt.Config.URL, rt.Config.AutoConnect, rt.Config.JWT = url, "lazy", "test-session"
+	rt.HostRegistry = hostd.NewRegistry(t.TempDir())
+	const callers = 8
+	start, done := make(chan struct{}), make(chan error, callers)
+	for range callers {
+		go func() {
+			<-start
+			_, err := rt.callTool(ctx, "list_config_profiles", nil)
+			done <- err
+		}()
+	}
+	close(start)
+	for range callers {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := handshakes.Load(); got != 1 {
+		t.Fatalf("got %d handshakes for %d concurrent calls", got, callers)
 	}
 }

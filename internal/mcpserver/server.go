@@ -41,9 +41,12 @@ type Runtime struct {
 	Supervisor   *supervisor.Supervisor
 	HostRegistry *hostd.Registry
 
-	mu         sync.Mutex
-	active     *connection
-	flatServer *mcp.Server
+	mu            sync.Mutex
+	active        *connection
+	flatServer    *mcp.Server
+	changing      *connectionChange
+	lifecycleSlot chan struct{}
+	modeEpoch     uint64
 }
 
 // NewRuntime initializes all runtime components from the resolved configuration.
@@ -53,11 +56,12 @@ func NewRuntime(cfg config.Config, version string) (*Runtime, error) {
 		return nil, err
 	}
 	rt := &Runtime{
-		Version:      version,
-		Config:       cfg,
-		Gate:         gate,
-		Supervisor:   supervisor.New(cfg.CacheDir, cfg.OutputBufferLines),
-		HostRegistry: hostd.NewRegistry(cfg.HostRegistryDirs...),
+		Version:       version,
+		Config:        cfg,
+		Gate:          gate,
+		Supervisor:    supervisor.New(cfg.CacheDir, cfg.OutputBufferLines),
+		HostRegistry:  hostd.NewRegistry(cfg.HostRegistryDirs...),
+		lifecycleSlot: make(chan struct{}, 1),
 	}
 	rt.active = rt.bindConnection(rt.newConnection(""), ConnNone, nil)
 	return rt, nil
@@ -65,29 +69,22 @@ func NewRuntime(cfg config.Config, version string) (*Runtime, error) {
 
 // MaybeEagerStart executes eager auto-start or auto-connect policies at server startup.
 func (r *Runtime) MaybeEagerStart(ctx context.Context) error {
-	if r.Config.AutoConnect == "eager" {
-		_, connected, err := r.tryConnectHosted(ctx, map[string]any{})
-		if connected || err != nil {
-			return err
-		}
-	}
-	if r.Config.AutoStart == "eager" && r.Config.HasManagedTarget() {
-		_, err := r.StartManaged(ctx, map[string]any{})
-		return err
-	}
-	if r.Config.AutoConnect == "eager" && r.Config.URL != "" && r.Config.HasAttachCredentials() {
-		_, err := r.ConnectAttach(ctx, map[string]any{})
-		return err
-	}
-	return nil
+	_, _, err := r.change(ctx, true, "", nil, func(ctx context.Context, _ map[string]any) (any, error) {
+		return r.autoConnect(ctx, "eager")
+	})
+	return err
 }
 
 // Close terminates a session-scoped Managed child and leaves hosted daemons running.
 func (r *Runtime) Close(ctx context.Context) error {
-	if r.Supervisor != nil {
-		return r.Supervisor.Stop(ctx)
-	}
-	return nil
+	_, err := r.explicit(ctx, "", nil, func(ctx context.Context, _ map[string]any) (any, error) {
+		if err := r.Supervisor.Stop(ctx); err != nil {
+			return nil, err
+		}
+		r.resetConnection()
+		return nil, nil
+	})
+	return err
 }
 
 // BuildServer constructs an *mcp.Server with the 8 core tools and optional flat catalog exposure.
@@ -252,7 +249,7 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 		if err != nil {
 			return errorResult(err), nil
 		}
-		change, err := r.Gate.SetMode(target, engine.ArgString(args, "reason", ""))
+		change, err := r.setMode(target, engine.ArgString(args, "reason", ""))
 		if err != nil {
 			return errorResult(err), nil
 		}
@@ -345,18 +342,7 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 	})
 }
 
-// StartManaged launches a managed local AstrBot subprocess and authenticates via desktop-session.
-func (r *Runtime) StartManaged(ctx context.Context, args map[string]any) (any, error) {
-	if modeStr := engine.ArgString(args, "capability_mode", ""); modeStr != "" {
-		target, err := capability.ParseMode(modeStr)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := r.Gate.SetMode(target, "start_astrbot"); err != nil {
-			return nil, err
-		}
-	}
-
+func (r *Runtime) startManaged(ctx context.Context, args map[string]any) (any, error) {
 	opts := supervisor.StartOptions{
 		Dir:            engine.ArgString(args, "dir", r.Config.AstrBotDir),
 		Cmd:            engine.ArgString(args, "cmd", r.Config.AstrBotCmd),
@@ -387,22 +373,14 @@ func (r *Runtime) StartManaged(ctx context.Context, args map[string]any) (any, e
 	}
 	versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
 	result := map[string]any{"instance": started, "versions": versions}
-	r.publishConnection(ctx, api, ConnManaged, nil, true, result)
-	return result, nil
+	out, err := r.publishConnection(ctx, api, ConnManaged, nil, true, result)
+	if err != nil {
+		return nil, errors.Join(err, r.Supervisor.Stop(context.Background()))
+	}
+	return out, nil
 }
 
-// ConnectAttach connects to an existing local or remote AstrBot instance.
-func (r *Runtime) ConnectAttach(ctx context.Context, args map[string]any) (any, error) {
-	if modeStr := engine.ArgString(args, "capability_mode", ""); modeStr != "" {
-		target, err := capability.ParseMode(modeStr)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := r.Gate.SetMode(target, "connect_astrbot"); err != nil {
-			return nil, err
-		}
-	}
-
+func (r *Runtime) connectAttach(ctx context.Context, args map[string]any) (any, error) {
 	targetURL := engine.ArgString(args, "url", r.Config.URL)
 	if targetURL == "" {
 		return nil, fmt.Errorf("url is required (or configure ASTRBOT_URL)")
@@ -422,12 +400,11 @@ func (r *Runtime) ConnectAttach(ctx context.Context, args map[string]any) (any, 
 	if err != nil {
 		return nil, err
 	}
-	r.publishConnection(ctx, api, ConnAttach, nil, true, result)
-	return result, nil
+	return r.publishConnection(ctx, api, ConnAttach, nil, true, result)
 }
 
-// Stop terminates a Managed or hosted instance, or detaches from an external instance.
-func (r *Runtime) Stop(ctx context.Context, args map[string]any) (any, error) {
+// stop terminates a Managed or hosted instance, or detaches from an external instance.
+func (r *Runtime) stop(ctx context.Context, args map[string]any) (any, error) {
 	c := r.current()
 	prev, hostClient := c.mode, c.host
 
@@ -459,12 +436,11 @@ func (r *Runtime) Stop(ctx context.Context, args map[string]any) (any, error) {
 	}, nil
 }
 
-// Restart restarts AstrBot in Managed, hosted, or Attach mode (requires dev capability).
-func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error) {
+func (r *Runtime) restart(ctx context.Context, args map[string]any) (any, error) {
 	if err := r.Gate.Require(capability.ModeDev, "restart_astrbot"); err != nil {
 		return nil, err
 	}
-	if err := r.ensureBackend(ctx); err != nil {
+	if _, err := r.autoConnect(ctx, "lazy"); err != nil {
 		return nil, err
 	}
 
@@ -490,8 +466,12 @@ func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error)
 		}
 		versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
 		result := map[string]any{"instance": restarted, "versions": versions}
-		r.publishConnection(ctx, api, ConnManaged, nil, true, result)
-		return result, nil
+		out, err := r.publishConnection(ctx, api, ConnManaged, nil, true, result)
+		if err != nil {
+			r.resetConnection()
+			return nil, errors.Join(err, r.Supervisor.Stop(context.Background()))
+		}
+		return out, nil
 	}
 
 	// Attach mode: capture previous start_time, call /api/v1/system/restart, and poll until new start_time.
@@ -587,25 +567,26 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 	return status
 }
 
-func (r *Runtime) ensureBackend(ctx context.Context) error {
-	if r.current().api.BaseURL() != "" {
-		return nil
+func (r *Runtime) autoConnect(ctx context.Context, policy string) (any, error) {
+	if r.current().mode != ConnNone {
+		return nil, nil
 	}
-	if r.Config.AutoConnect == "lazy" {
-		_, connected, err := r.tryConnectHosted(ctx, map[string]any{})
+	if r.Config.AutoConnect == policy {
+		out, connected, err := r.tryConnectHosted(ctx, nil)
 		if connected || err != nil {
-			return err
+			return out, err
 		}
 	}
-	if r.Config.AutoStart == "lazy" && r.Config.HasManagedTarget() {
-		_, err := r.StartManaged(ctx, map[string]any{})
-		return err
+	if r.Config.AutoStart == policy && r.Config.HasManagedTarget() {
+		return r.startManaged(ctx, nil)
 	}
-	if r.Config.AutoConnect == "lazy" && r.Config.URL != "" && r.Config.HasAttachCredentials() {
-		_, err := r.ConnectAttach(ctx, map[string]any{})
-		return err
+	if r.Config.AutoConnect == policy && r.Config.URL != "" && r.Config.HasAttachCredentials() {
+		return r.connectAttach(ctx, nil)
 	}
-	return fmt.Errorf("no AstrBot instance is active; call start_astrbot or connect_astrbot first")
+	if policy == "eager" {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("no AstrBot instance is active; call start_astrbot or connect_astrbot first")
 }
 
 func decodeArgs(req *mcp.CallToolRequest) (map[string]any, error) {
