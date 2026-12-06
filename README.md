@@ -159,7 +159,7 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 `list_conversations` 默认只返回会话元数据。用 `platform` 按平台筛选，需要正文时传 `include_history: true`。在不支持服务端省略正文的旧版上，MCP 会在返回前移除 `history`。
 
-`get_session_overrides` 需要精确的 `umo`；可选的 `profile_id` 用来预览指定配置。不传 `profile_id` 时使用该会话的配置路由。
+`get_session_overrides` 需要精确的 `umo`。省略 `profile_id` 会读取会话当前生效的配置；传空字符串可预览路由决定的配置，传具体 ID 可预览指定配置。返回的配置会脱敏。
 
 连接结果中的 `api_era` 和 `server_version` 表示实际识别的后端。目录里的 `available_on_instance: false` 和 `unavailable_reason` 说明工具为何不适用；多种调用形式只要有一种匹配就可发现。没有核对实例规范时不返回此字段，规范读取失败的原因见 `catalog_warning`。
 

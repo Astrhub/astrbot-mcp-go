@@ -446,9 +446,6 @@ func buildURL(base, path string, query map[string]string) (string, error) {
 	if len(query) > 0 {
 		q := u.Query()
 		for k, v := range query {
-			if v == "" {
-				continue
-			}
 			q.Set(k, v)
 		}
 		u.RawQuery = q.Encode()

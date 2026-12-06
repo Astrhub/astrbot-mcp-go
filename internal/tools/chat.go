@@ -12,6 +12,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
+	"github.com/Astrhub/astrbot-mcp-go/internal/redact"
 )
 
 func registerChat(cat *engine.Catalog, d *Deps) {
@@ -325,14 +326,18 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		RequiresBackend: true,
 		InputSchema: engine.ObjectSchema(map[string]any{
 			"umo":        map[string]any{"type": "string", "description": "Exact unified message origin."},
-			"profile_id": map[string]any{"type": "string", "description": "Optional profile to preview; omit to follow session routing."},
+			"profile_id": map[string]any{"type": "string", "description": "Omit for the effective session profile, pass an empty string to preview routing, or supply a profile ID."},
 		}, []string{"umo"}),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := map[string]string{"umo": engine.ArgString(args, "umo", "")}
-			if profile := engine.ArgString(args, "profile_id", ""); profile != "" {
+			if profile, ok := args["profile_id"].(string); ok {
 				q["profile_id"] = profile
 			}
-			return d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/sessions/overrides", q, nil, client.RequestOptions{})
+			data, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/sessions/overrides", q, nil, client.RequestOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return redact.Data(data), nil
 		},
 	})
 

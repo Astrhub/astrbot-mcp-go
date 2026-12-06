@@ -64,3 +64,26 @@ func TestSessionOverridesRequiresUMOAndForwardsProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSessionOverridesDistinguishesRoutingPreviewFromCurrentProfile(t *testing.T) {
+	for _, supplied := range []bool{false, true} {
+		cat := chatCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("profile_id") != supplied || r.URL.Query().Get("profile_id") != "" {
+				t.Errorf("wrong profile selection: %s", r.URL.RawQuery)
+			}
+			fmt.Fprint(w, `{"status":"ok","data":{"profile":{"id":"p1","api_key":"test-marker"}}}`)
+		})
+		args := map[string]any{"umo": "test:GroupMessage:1"}
+		if supplied {
+			args["profile_id"] = ""
+		}
+		out, err := cat.Call(context.Background(), nil, nil, "get_session_overrides", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := out.(map[string]any)["profile"].(map[string]any)
+		if profile["id"] != "p1" || profile["api_key"] != "***REDACTED***" {
+			t.Fatal("unexpected profile metadata or redaction")
+		}
+	}
+}

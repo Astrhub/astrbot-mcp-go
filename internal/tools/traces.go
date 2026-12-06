@@ -33,10 +33,13 @@ func listTraces(ctx context.Context, api *client.Client, args map[string]any) (a
 	}
 	page := max(engine.ArgInt(args, "page", 1), 1)
 	query := map[string]string{
-		"page":   strconv.Itoa(page),
-		"limit":  strconv.Itoa(limit),
-		"cursor": engine.ArgString(args, "cursor", ""),
-		"query":  engine.ArgString(args, "query", ""),
+		"page":  strconv.Itoa(page),
+		"limit": strconv.Itoa(limit),
+	}
+	for _, key := range []string{"query", "cursor"} {
+		if value := engine.ArgString(args, key, ""); value != "" {
+			query[key] = value
+		}
 	}
 	if page != 1 && query["cursor"] != "" {
 		return nil, fmt.Errorf("a trace cursor requires page 1")
