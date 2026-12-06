@@ -99,16 +99,13 @@ func (c *Catalog) Search(
 	if topK <= 0 {
 		topK = 10
 	}
-	if topK > 50 {
-		topK = 50
-	}
 
 	catFilter := strings.ToLower(strings.TrimSpace(category))
 	qTrim := strings.TrimSpace(query)
 	tokens := expandTokens(qTrim)
 
 	checks := c.checks()
-	var hits []SearchHit
+	hits := make([]SearchHit, 0, len(c.order))
 	for _, def := range c.All() {
 		if catFilter != "" && strings.ToLower(def.Category) != catFilter {
 			continue

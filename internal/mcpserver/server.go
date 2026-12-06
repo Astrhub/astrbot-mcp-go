@@ -304,8 +304,15 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			"include_schema":  map[string]any{"type": "boolean", "description": "Include exact input_schema for matched tools (default true)."},
 			"list_categories": map[string]any{"type": "boolean", "description": "Include per-category summary counts."},
 			"include_openapi": map[string]any{"type": "boolean", "description": "Also search matching AstrBot OpenAPI v1 endpoints for query."},
-			"top_k":           map[string]any{"type": "integer", "description": "Maximum tools to return (default 10, max 50)."},
+			"top_k":           map[string]any{"type": "integer", "description": "Maximum results (default 10). Use total_tools to browse the complete catalog."},
 		}, nil),
+		OutputSchema: engine.ObjectSchema(map[string]any{
+			"results":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"total_tools":   map[string]any{"type": "integer"},
+			"matched_count": map[string]any{"type": "integer"},
+			"openapi":       map[string]any{"type": "object"},
+			"openapi_error": map[string]any{"type": "string"},
+		}, []string{"results", "total_tools", "matched_count"}),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args, err := decodeArgs(req)
 		if err != nil {
@@ -321,23 +328,28 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			engine.ArgBool(args, "include_schema", true),
 			engine.ArgBool(args, "list_categories", false),
 		)
+		out := struct {
+			engine.SearchResult
+			OpenAPI      *openapi.SearchResult `json:"openapi,omitempty"`
+			OpenAPIError string                `json:"openapi_error,omitempty"`
+		}{SearchResult: res}
 		if engine.ArgBool(args, "include_openapi", false) && query != "" {
 			oaRes, oaErr := r.OpenAPI.Search(ctx, openapi.SearchQuery{
 				Source: "auto",
 				Query:  query,
 				TopK:   8,
 			})
-			out := map[string]any{
-				"tools": res,
-			}
 			if oaErr != nil {
-				out["openapi_error"] = oaErr.Error()
+				out.OpenAPIError = oaErr.Error()
 			} else {
-				out["openapi"] = oaRes
+				out.OpenAPI = &oaRes
 			}
-			return resultOrError(out, nil), nil
 		}
-		return resultOrError(res, nil), nil
+		result := resultOrError(out, nil)
+		if !result.IsError {
+			result.StructuredContent = out
+		}
+		return result, nil
 	})
 
 	srv.AddTool(&mcp.Tool{

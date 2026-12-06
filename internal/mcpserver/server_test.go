@@ -120,6 +120,25 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 		t.Fatalf("connect_astrbot error: %s", firstText(connRes))
 	}
 
+	for _, include := range []bool{false, true} {
+		found := mustCallTool(t, cs, "search_tools", map[string]any{"query": "plugin", "include_openapi": include})
+		var page map[string]any
+		if err := json.Unmarshal([]byte(firstText(found)), &page); err != nil {
+			t.Fatal(err)
+		}
+		if page["results"] == nil || page["tools"] != nil || (page["openapi"] != nil) != include || found.StructuredContent == nil {
+			t.Fatalf("unexpected search envelope with include_openapi=%t", include)
+		}
+	}
+	all := mustCallTool(t, cs, "search_tools", map[string]any{"top_k": 1000, "include_schema": false})
+	var catalog struct {
+		Total   int `json:"total_tools"`
+		Results []map[string]any
+	}
+	if err := json.Unmarshal([]byte(firstText(all)), &catalog); err != nil || len(catalog.Results) != catalog.Total {
+		t.Fatalf("incomplete catalog: %d/%d, err=%v", len(catalog.Results), catalog.Total, err)
+	}
+
 	// 3. Audit mode allows list_plugins & search_openapi, rejects reload_plugin.
 	plugRes := mustCallTool(t, cs, "call_tool", map[string]any{"name": "list_plugins"})
 	if plugRes.IsError || !strings.Contains(firstText(plugRes), "broken_plugin") {

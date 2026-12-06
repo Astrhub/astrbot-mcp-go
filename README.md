@@ -155,6 +155,8 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 搜索引擎五大业务分类：`observability`、`plugins`、`chat`、`ops`、`openapi`。
 
+`search_tools` 的工具列表始终在顶层 `results`。联合检索增加 `openapi` 或 `openapi_error`，不再使用旧的 `tools.results`。支持结构化输出的客户端可直接读取 `structuredContent`；传 `top_k: 1000, include_schema: false` 可一次浏览完整目录。
+
 `list_conversations` 默认只返回会话元数据。用 `platform` 按平台筛选，需要正文时传 `include_history: true`。在不支持服务端省略正文的旧版上，MCP 会在返回前移除 `history`。
 
 `get_session_overrides` 需要精确的 `umo`；可选的 `profile_id` 用来预览指定配置。不传 `profile_id` 时使用该会话的配置路由。
