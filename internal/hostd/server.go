@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/auth"
+	"github.com/Astrhub/astrbot-mcp-go/internal/logs"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
 )
 
@@ -126,6 +127,7 @@ func Start(ctx context.Context, opts RunOptions) (*Server, error) {
 	mux.HandleFunc("/status", s.requireAuth(s.handleStatus))
 	mux.HandleFunc("/token", s.requireAuth(s.handleToken))
 	mux.HandleFunc("/output", s.requireAuth(s.handleOutput))
+	mux.HandleFunc(fileLogsPath, s.requireAuth(s.handleFileLogs))
 	mux.HandleFunc("/restart", s.requireAuth(s.handleRestart))
 	mux.HandleFunc("/stop", s.requireAuth(s.handleStop))
 
@@ -349,6 +351,29 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		"username": user,
 		"base_url": baseURL,
 	})
+}
+
+func (s *Server) handleFileLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var query logs.FileQuery
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&query); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid file log query")
+		return
+	}
+	read := s.sup.FileLogReader()
+	result, err := read(r.Context(), query)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, supervisor.ErrFileScanBusy) {
+			status = http.StatusTooManyRequests
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONOK(w, result)
 }
 
 func (s *Server) handleOutput(w http.ResponseWriter, r *http.Request) {

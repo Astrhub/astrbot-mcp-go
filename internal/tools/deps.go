@@ -10,6 +10,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/config"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
 	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
+	"github.com/Astrhub/astrbot-mcp-go/internal/logs"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
 )
 
@@ -23,6 +24,7 @@ type Deps struct {
 	Client       *client.Client
 	Output       ProcessOutput
 	OutputSource string
+	FileLogs     logs.FileSearch
 	OpenAPI      *openapi.Store
 }
 

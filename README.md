@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **零插件直连**：AstrBot 4.26 起使用原生 `/api/v1/*`。连接时根据实例的实时 OpenAPI 核对工具所需的方法、路径和必填查询参数。旧版 Quart Dashboard 通过版本核验后可用密码或 JWT 接入（实测 4.25.2）；接入需要登录前可读的就绪接口，4.10.2 不具备此条件。Quart 模式只提供 `get_system_stats` 和 `list_conversations` 两项业务查询。
+- **零插件直连**：AstrBot 4.26 起使用原生 `/api/v1/*`。连接时根据实例的实时 OpenAPI 核对工具所需的方法、路径和必填查询参数。旧版 Quart Dashboard 通过版本核验后可用密码或 JWT 接入（实测 4.25.2）；接入需要登录前可读的就绪接口，4.10.2 不具备此条件。Quart 模式只提供系统统计、会话列表和单条会话查询。
 - **三种连接模式与 Dashboard JWT**：
   - **Managed 托管模式**：MCP 加载时默认不拉起子进程，按需通过 `start_astrbot` 启动本地 AstrBot，自动注入 `ASTRBOT_DESKTOP_MANAGED=1` 与随机 256 位 `ASTRBOT_DESKTOP_SESSION_SECRET`，通过 `/api/v1/auth/desktop-session` 免密换取满血 Dashboard JWT；支持单实例 lockfile 冲突保护、跨平台防孤儿（Windows Job Object / Linux `Pdeathsig` + 进程组）与崩溃 stdout/stderr 环形捕获。
   - **Hosted 常驻模式**：通过 `start_astrbot(persist=true)` 或 `astrbot-mcp host start` 启动独立 host daemon，AstrBot 生命周期不随 MCP 会话结束；支持按 `host_id`、`host_name` 或目录重新接管，控制 token 仅保存在权限为 `0600` 的注册表中，进程停止后仍可读取环形输出并重启。
@@ -159,6 +159,12 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 `list_conversations` 默认只返回会话元数据。用 `platform` 按平台筛选，需要正文时传 `include_history: true`。在不支持服务端省略正文的旧版上，MCP 会在返回前移除 `history`。
 
+`updated_since`（含）和 `updated_before`（不含）接受带时区的 RFC3339 时间。MCP 先扫描候选会话再对匹配项分页；`pagination.total` 是本次扫描的匹配数。上游不提供跨页快照，时间窗结果标记 `pagination.snapshot: false`。
+
+扫描时遇到重复 `cid`、上游总数或页数变化，或读完的唯一 ID 数与上游总数不符，MCP 都会报错并提示重试。若扫描期间发生了无法从分页结果识别的等量替换或更新时间变化，结果仍可能来自不同时间点。旧版列表会同时发送正文，大会话可调小 `page_size`。
+
+`get_conversation(cid)` 按精确 ID 读取跨平台会话，默认返回最近 20 条消息、最多 16,000 个字符。它和启用正文的列表都支持 `max_messages`、`max_chars`，传 `0` 取消对应限制。触及字符上限时，只返回文本尾部 `history_preview`，不会把截断片段当作完整 JSON `history`；`history_truncated` 表示发生了截断。
+
 `get_session_overrides` 需要精确的 `umo`。省略 `profile_id` 会读取会话当前生效的配置；传空字符串可预览路由决定的配置，传具体 ID 可预览指定配置。返回的配置会脱敏。
 
 连接结果中的 `api_era` 和 `server_version` 表示实际识别的后端。目录里的 `available_on_instance: false` 和 `unavailable_reason` 说明工具为何不适用；多种调用形式只要有一种匹配就可发现。没有核对实例规范时不返回此字段，规范读取失败的原因见 `catalog_warning`。平铺模式的 `tools/list` 会随连接同步移除或恢复工具。
@@ -172,6 +178,16 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 `list_traces` 默认合并摘要、详情、span 和事件中的模型归属，去重后返回 `models_used`；只有一个模型来源时也返回 `provider_id` 和 `model`。每页最多查 10 条候选链路，传 `include_model: false` 可跳过详情查询并取最多 100 条。`model` 和 `provider_id` 按同一次调用精确筛选当前页；`candidate_total` 是筛选前的候选总数，空页也应继续使用 `history.cursor`，直到游标为空。
 
 `get_logs.window_count` 是本次读取的原始日志条数，`matched_count` 是筛选后、合并重复项前的条数，`count` 是最终返回条数。`total_count` 保留为 `window_count` 的别名。Attach 模式只能查询实例提供的日志窗口。
+
+Managed/Hosted 可用 `get_logs(source: "file")` 搜索当前日志和保留的 Loguru 轮转文件；传 `since`（含）或 `before`（不含）也会选择文件。时间用带时区的 RFC3339，可与 `level`、`query`、`limit` 一起使用。`scanned_count` 是扫描的记录数，`window_count` 是时间窗内的记录数，多行异常按一条记录计算。
+
+文件记录的是 AstrBot 进程的本地时间，没有 UTC 偏移。夏令时回拨时不能可靠区分重复小时里的两个同名时刻；需要精确审计这段时间时，应让写日志的进程使用 UTC。
+
+文件查询只读取实例 `data` 目录内配置的日志，不接受调用者提供的路径。Hosted 由守护进程读取，需要同步更新守护进程；旧守护进程会返回 404，MCP 不会回退到无扫描上限的接口。文件日志未启用、不可读或来源为 Attach 时会返回原因，不会拿尾部窗口代替。返回上限为 1,000 条、1 MiB 正文，触及字节上限时返回 `output_limited`；文件日志默认脱敏，取消脱敏需要 `full` 档。
+
+同一受管实例一次只运行一个文件查询，其他查询会提示稍后重试。每次最多检查 4,096 个目录项，最多扫描 16 个日志文件、合计 128 MiB。超过任一上限会在读取日志正文前报错，不返回部分统计；缩小时间窗或 `limit` 不会减少需要检查的文件。
+
+文件查询会跳过时间窗内超过 8 MiB 的整条记录，继续检索后续记录。`skipped_oversize` 是跳过的记录数；非零时 `complete: false`，`matched_count` 只统计已检查的匹配项。`complete` 表示扫描是否完整，与返回正文的 `output_limited` 分开。
 
 ## CLI 子命令
 

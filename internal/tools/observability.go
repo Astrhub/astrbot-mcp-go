@@ -114,6 +114,9 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 		Keywords:        []string{"logs", "error", "traceback", "debug", "sse"},
 		RequiresBackend: false,
 		InputSchema: engine.ObjectSchema(map[string]any{
+			"source":       map[string]any{"type": "string", "enum": []string{"auto", "file"}, "description": "Default auto reads the recent window; file or a time bound scans retained Managed/Hosted log files."},
+			"since":        map[string]any{"type": "string", "description": "Inclusive RFC3339 timestamp for file logs."},
+			"before":       map[string]any{"type": "string", "description": "Exclusive RFC3339 timestamp for file logs."},
 			"limit":        map[string]any{"type": "integer", "description": "Maximum log entries to return from the tail (default 80)."},
 			"level":        map[string]any{"type": "string", "description": "Filter by level: DEBUG, INFO, WARNING, ERROR."},
 			"query":        map[string]any{"type": "string", "description": "Case-insensitive substring filter (for example a plugin name or traceback)."},
@@ -133,6 +136,25 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				liveSec = 15
 			}
 			doRedact := engine.ArgBool(args, "redact", true)
+			opts := logs.Options{View: view, FilterNoise: filterNoise, Level: level, Query: query, Limit: limit, Redact: doRedact}
+			window, err := parseWindow(args, "since", "before")
+			if err != nil {
+				return nil, err
+			}
+			if engine.ArgString(args, "source", "auto") == "file" || window != (timeWindow{}) {
+				if d.FileLogs == nil {
+					return nil, &engine.UnavailableError{Tool: "get_logs", Reason: "file log search requires a connected Managed or Hosted instance; Attach provides only the API log window"}
+				}
+				if liveSec != 0 {
+					return nil, fmt.Errorf("file log search cannot be combined with live_seconds")
+				}
+				if !doRedact {
+					if err := d.Gate.Require(capability.ModeFull, "get_logs(file, redact=false)"); err != nil {
+						return nil, err
+					}
+				}
+				return d.FileLogs(ctx, logs.FileQuery{Since: window.start, Before: window.end, Options: opts})
+			}
 
 			var rawEntries []any
 			source := "api"
@@ -189,14 +211,7 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				return nil, fmt.Errorf("failed to fetch logs: %s", apiErrMsg)
 			}
 
-			entries, matched := logs.Process(logs.Normalize(rawEntries), logs.Options{
-				View:        view,
-				FilterNoise: filterNoise,
-				Level:       level,
-				Query:       query,
-				Limit:       limit,
-				Redact:      doRedact,
-			})
+			entries, matched := logs.Process(logs.Normalize(rawEntries), opts)
 			res := map[string]any{
 				"source":        source,
 				"view":          view,

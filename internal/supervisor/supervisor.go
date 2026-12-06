@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Astrhub/astrbot-mcp-go/internal/logs"
 	"github.com/Astrhub/astrbot-mcp-go/internal/redact"
 )
 
@@ -141,6 +142,8 @@ type Supervisor struct {
 	probe   *http.Client
 
 	mu       sync.Mutex
+	logFiles logs.FileSource
+	fileScan sync.Mutex
 	cmd      *exec.Cmd
 	handle   *procHandle
 	doneCh   chan struct{}
@@ -234,6 +237,11 @@ func (s *Supervisor) Start(ctx context.Context, opts StartOptions) (StartResult,
 	for k, v := range opts.ExtraEnv {
 		envMap[k] = v
 	}
+	logFiles, err := processLogSource(workDir, envMap)
+	if err != nil {
+		os.Remove(lockPath)
+		return StartResult{}, fmt.Errorf("resolve AstrBot data directory: %w", err)
+	}
 	cmd.Env = flattenEnv(envMap)
 
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -282,6 +290,7 @@ func (s *Supervisor) Start(ctx context.Context, opts StartOptions) (StartResult,
 	s.doneCh = doneCh
 	s.lockPath = lockPath
 	s.lastOpts = opts
+	s.logFiles = logFiles
 	s.lastOpts.Port = port
 	s.hasOpts = true
 	s.stopping = false
@@ -412,6 +421,46 @@ func (s *Supervisor) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status
+}
+
+// ErrFileScanBusy means the same supervisor already owns a running file search.
+var ErrFileScanBusy = errors.New("a file log scan is already running for this instance; retry after it finishes")
+
+// FileLogReader pins the current child's files and shares one scan slot across connections and restarts.
+func (s *Supervisor) FileLogReader() logs.FileSearch {
+	s.mu.Lock()
+	files := s.logFiles
+	s.mu.Unlock()
+	return func(ctx context.Context, query logs.FileQuery) (logs.FileResult, error) {
+		if !s.fileScan.TryLock() {
+			return logs.FileResult{}, ErrFileScanBusy
+		}
+		defer s.fileScan.Unlock()
+		return files.Search(ctx, query)
+	}
+}
+
+func processLogSource(workDir string, env map[string]string) (logs.FileSource, error) {
+	root := env["ASTRBOT_ROOT"]
+	if root == "" && env["ASTRBOT_DESKTOP_CLIENT"] == "1" {
+		home := env["HOME"]
+		if runtime.GOOS == "windows" {
+			home = env["USERPROFILE"]
+		}
+		if home == "" {
+			var err error
+			home, err = os.UserHomeDir()
+			if err != nil {
+				return logs.FileSource{}, err
+			}
+		}
+		root = filepath.Join(home, ".astrbot")
+	}
+	if !filepath.IsAbs(root) {
+		root = filepath.Join(workDir, root)
+	}
+	dataDir, err := filepath.Abs(filepath.Join(root, "data"))
+	return logs.FileSource{DataDir: dataDir, Zone: env["TZ"]}, err
 }
 
 // ReadOutput reads status and logs together, rejecting output from a replacement managed process.

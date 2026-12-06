@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/redact"
 )
@@ -30,6 +31,7 @@ type Entry struct {
 	Type        string `json:"type,omitempty"`
 	Message     string `json:"message"`
 	RepeatCount int    `json:"repeat_count,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
 }
 
 // Options controls log filtering and compaction.
@@ -92,58 +94,71 @@ func Normalize(raw []any) []Entry {
 
 // Process returns the displayed tail and the number of matches before deduplication or truncation.
 func Process(entries []Entry, opts Options) ([]Entry, int) {
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = 100
+	c := newCollector(opts, 0)
+	for _, entry := range entries {
+		c.add(entry)
 	}
-	levelFilter := strings.ToUpper(strings.TrimSpace(opts.Level))
-	queryFilter := strings.ToLower(strings.TrimSpace(opts.Query))
-	compact := strings.ToLower(strings.TrimSpace(opts.View)) != "raw"
+	return c.entries, c.matched
+}
 
-	filtered := make([]Entry, 0, len(entries))
-	for _, e := range entries {
-		msg := e.Message
-		if opts.Redact {
-			msg = redact.MaskInline(msg)
-		}
-		if compact && opts.FilterNoise && isNoise(msg) {
-			continue
-		}
-		if levelFilter != "" && !matchesLevel(e.Level, msg, levelFilter) {
-			continue
-		}
-		if queryFilter != "" && !strings.Contains(strings.ToLower(msg), queryFilter) {
-			continue
-		}
-		e.Message = msg
-		filtered = append(filtered, e)
-	}
+type collector struct {
+	opts                   Options
+	entries                []Entry
+	matched, bytes, budget int
+	limited                bool
+}
 
-	matched := len(filtered)
-	if compact {
-		deduped := make([]Entry, 0, len(filtered))
-		for _, e := range filtered {
-			if len(deduped) > 0 {
-				last := &deduped[len(deduped)-1]
-				if last.Message == e.Message && last.Level == e.Level {
-					if last.RepeatCount == 0 {
-						last.RepeatCount = 2
-					} else {
-						last.RepeatCount++
-					}
-					last.Time = e.Time
-					continue
-				}
-			}
-			deduped = append(deduped, e)
-		}
-		filtered = deduped
+func newCollector(opts Options, budget int) *collector {
+	if opts.Limit <= 0 {
+		opts.Limit = 100
 	}
+	opts.Level = strings.ToUpper(strings.TrimSpace(opts.Level))
+	opts.Query = strings.ToLower(strings.TrimSpace(opts.Query))
+	opts.View = strings.ToLower(strings.TrimSpace(opts.View))
+	return &collector{opts: opts, budget: budget, entries: []Entry{}}
+}
 
-	if len(filtered) > limit {
-		filtered = filtered[len(filtered)-limit:]
+func (c *collector) add(e Entry) {
+	o := c.opts
+	if o.Redact {
+		e.Message = redact.MaskInline(e.Message)
 	}
-	return filtered, matched
+	if o.View != "raw" && o.FilterNoise && isNoise(e.Message) {
+		return
+	}
+	if o.Level != "" && !matchesLevel(e.Level, e.Message, o.Level) {
+		return
+	}
+	if o.Query != "" && !strings.Contains(strings.ToLower(e.Message), o.Query) {
+		return
+	}
+	c.matched++
+	if n := len(c.entries); o.View != "raw" && n > 0 {
+		last := &c.entries[n-1]
+		if !last.Truncated && last.Message == e.Message && last.Level == e.Level {
+			last.RepeatCount = max(1, last.RepeatCount) + 1
+			last.Time = e.Time
+			return
+		}
+	}
+	if c.budget > 0 && len(e.Message) > c.budget {
+		start := len(e.Message) - c.budget
+		for start < len(e.Message) && !utf8.RuneStart(e.Message[start]) {
+			start++
+		}
+		e.Message = strings.Clone(e.Message[start:])
+		e.Truncated, c.limited = true, true
+	}
+	c.entries = append(c.entries, e)
+	c.bytes += len(e.Message)
+	for len(c.entries) > o.Limit || (c.budget > 0 && c.bytes > c.budget) {
+		if len(c.entries) <= o.Limit {
+			c.limited = true
+		}
+		c.bytes -= len(c.entries[0].Message)
+		c.entries[0] = Entry{}
+		c.entries = c.entries[1:]
+	}
 }
 
 func isNoise(msg string) bool {
