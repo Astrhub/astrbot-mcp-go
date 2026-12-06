@@ -39,7 +39,6 @@ type Runtime struct {
 	Version      string
 	Config       config.Config
 	Gate         *capability.Gate
-	Auth         *auth.Manager
 	Client       *client.Client
 	Supervisor   *supervisor.Supervisor
 	OpenAPI      *openapi.Store
@@ -63,14 +62,14 @@ func NewRuntime(cfg config.Config, version string) (*Runtime, error) {
 	sup := supervisor.New(cfg.CacheDir, cfg.OutputBufferLines)
 	oaStore := openapi.NewStore(apiClient, cfg.OpenAPIDocURL, cfg.CacheDir, time.Duration(cfg.OpenAPICacheTTL)*time.Second)
 	cat := engine.NewCatalog()
+	cat.InstanceChecks = func() map[string]string { return apiClient.Target().ToolChecks }
 
 	rt := &Runtime{
 		Version:      version,
 		Config:       cfg,
-		Gate:         gate,
-		Auth:         authMgr,
-		Client:       apiClient,
 		Supervisor:   sup,
+		Gate:         gate,
+		Client:       apiClient,
 		OpenAPI:      oaStore,
 		Catalog:      cat,
 		HostRegistry: hostd.NewRegistry(cfg.HostRegistryDirs...),
@@ -301,7 +300,7 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 		InputSchema: engine.ObjectSchema(map[string]any{
 			"query":           map[string]any{"type": "string", "description": "Search keyword in English or Chinese (e.g. 'reload plugin', '重载插件', 'trace', '日志', 'openapi')."},
 			"category":        map[string]any{"type": "string", "enum": []string{"observability", "plugins", "chat", "ops", "openapi"}, "description": "Optional category filter."},
-			"only_available":  map[string]any{"type": "boolean", "description": "Only return tools permitted by the current capability mode (default false)."},
+			"only_available":  map[string]any{"type": "boolean", "description": "Only return tools permitted in this mode and not known to be incompatible with this instance (default false)."},
 			"include_schema":  map[string]any{"type": "boolean", "description": "Include exact input_schema for matched tools (default true)."},
 			"list_categories": map[string]any{"type": "boolean", "description": "Include per-category summary counts."},
 			"include_openapi": map[string]any{"type": "boolean", "description": "Also search matching AstrBot OpenAPI v1 endpoints for query."},
@@ -398,28 +397,16 @@ func (r *Runtime) StartManaged(ctx context.Context, args map[string]any) (any, e
 		return nil, err
 	}
 
-	r.Auth.ConfigureDesktopSession(started.BaseURL, started.SessionSecret)
-	r.Client.SetBaseURL(started.BaseURL)
-	if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
+	api := r.newConnection(started.BaseURL)
+	api.Target().Auth.ConfigureDesktopSession(started.BaseURL, started.SessionSecret)
+	if err := api.Target().Auth.EnsureAuthenticated(ctx); err != nil {
 		_ = r.Supervisor.Stop(context.Background())
-		r.Auth.Reset()
-		r.Client.SetBaseURL("")
 		return nil, fmt.Errorf("AstrBot started at %s but desktop-session auth failed: %w", started.BaseURL, err)
 	}
-
-	r.mu.Lock()
-	r.connMode = ConnManaged
-	r.mu.Unlock()
-
-	versions, _ := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
-
-	return map[string]any{
-		"connection_mode": ConnManaged,
-		"instance":        started,
-		"auth":            r.Auth.Status(),
-		"capability_mode": r.Gate.Current(),
-		"versions":        versions,
-	}, nil
+	versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
+	result := map[string]any{"instance": started, "versions": versions}
+	r.publishConnection(ctx, api, ConnManaged, nil, true, result)
+	return result, nil
 }
 
 // ConnectAttach connects to an existing local or remote AstrBot instance.
@@ -434,7 +421,6 @@ func (r *Runtime) ConnectAttach(ctx context.Context, args map[string]any) (any, 
 		}
 	}
 
-	// Stop our managed child only if we were previously managing one? Keep managed stopped on switch only if explicit.
 	targetURL := engine.ArgString(args, "url", r.Config.URL)
 	if targetURL == "" {
 		return nil, fmt.Errorf("url is required (or configure ASTRBOT_URL)")
@@ -449,33 +435,13 @@ func (r *Runtime) ConnectAttach(ctx context.Context, args map[string]any) (any, 
 		JWT:        engine.ArgString(args, "jwt", r.Config.JWT),
 		APIKey:     engine.ArgString(args, "api_key", r.Config.APIKey),
 	}
-	if err := r.Auth.ConfigureAttach(opts); err != nil {
-		return nil, err
-	}
-	r.Client.SetBaseURL(opts.BaseURL)
-
-	// Verify reachability via public start-time/versions probe.
-	startTime, err := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
+	api := r.newConnection(targetURL)
+	result, err := attachHandshake(ctx, api, opts)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach AstrBot at %s: %w", opts.BaseURL, err)
-	}
-	if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
 		return nil, err
 	}
-
-	r.mu.Lock()
-	r.connMode = ConnAttach
-	r.mu.Unlock()
-
-	versions, _ := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
-	return map[string]any{
-		"connection_mode": ConnAttach,
-		"base_url":        r.Client.BaseURL(),
-		"auth":            r.Auth.Status(),
-		"capability_mode": r.Gate.Current(),
-		"start_time":      startTime,
-		"versions":        versions,
-	}, nil
+	r.publishConnection(ctx, api, ConnAttach, nil, true, result)
+	return result, nil
 }
 
 // Stop terminates a Managed or hosted instance, or detaches from an external instance.
@@ -503,13 +469,7 @@ func (r *Runtime) Stop(ctx context.Context, args map[string]any) (any, error) {
 		stoppedManaged = true
 	}
 
-	r.Auth.Reset()
-	r.Client.SetBaseURL("")
-	r.mu.Lock()
-	r.hostClient = nil
-	r.connMode = ConnNone
-	r.mu.Unlock()
-
+	r.resetConnection()
 	return map[string]any{
 		"previous_mode":   prev,
 		"stopped_managed": stoppedManaged,
@@ -544,16 +504,16 @@ func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error)
 		if err != nil {
 			return nil, err
 		}
-		r.Auth.ConfigureDesktopSession(restarted.BaseURL, restarted.SessionSecret)
-		r.Client.SetBaseURL(restarted.BaseURL)
-		if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
+		api := r.newConnection(restarted.BaseURL)
+		api.Target().Auth.ConfigureDesktopSession(restarted.BaseURL, restarted.SessionSecret)
+		if err := api.Target().Auth.EnsureAuthenticated(ctx); err != nil {
+			r.resetConnection()
 			return nil, err
 		}
-		return map[string]any{
-			"connection_mode": ConnManaged,
-			"instance":        restarted,
-			"auth":            r.Auth.Status(),
-		}, nil
+		versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
+		result := map[string]any{"instance": restarted, "versions": versions}
+		r.publishConnection(ctx, api, ConnManaged, nil, true, result)
+		return result, nil
 	}
 
 	// Attach mode: capture previous start_time, call /api/v1/system/restart, and poll until new start_time.
@@ -603,14 +563,16 @@ func (r *Runtime) hostedOutput(ctx context.Context, lines int, stream string) (*
 func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[string]any {
 	r.mu.Lock()
 	mode := r.connMode
+	api := r.Client.Snapshot()
+	target := api.Target()
 	hostClient := r.hostClient
 	r.mu.Unlock()
 
 	status := map[string]any{
 		"mcp_version":     r.Version,
 		"connection_mode": mode,
-		"base_url":        r.Client.BaseURL(),
-		"auth":            r.Auth.Status(),
+		"base_url":        target.BaseURL,
+		"auth":            target.Auth.Status(),
 		"capability_mode": r.Gate.Current(),
 		"initial_mode":    r.Gate.Initial(),
 		"max_mode":        r.Gate.MaxMode(),
@@ -626,6 +588,7 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 		"managed_process": r.Supervisor.Status(),
 	}
 
+	instanceFields(status, target)
 	if mode == ConnHosted && hostClient != nil {
 		hostCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		hostStatus, err := hostClient.Status(hostCtx)
@@ -638,17 +601,17 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 		}
 	}
 
-	if r.Client.BaseURL() != "" {
+	if api.BaseURL() != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if st, err := r.Client.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
+		if st, err := api.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
 			status["reachable"] = true
 			status["start_time"] = st
 		} else {
 			status["reachable"] = false
 			status["reach_error"] = err.Error()
 		}
-		if ver, err := r.Client.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
+		if ver, err := api.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
 			status["versions"] = ver
 		}
 	}
@@ -725,6 +688,11 @@ func errorResult(err error) *mcp.CallToolResult {
 	if errors.As(err, &valErr) {
 		payload["validation_error"] = valErr.Message
 		payload["input_schema"] = valErr.InputSchema
+	}
+	var unavailable *engine.UnavailableError
+	if errors.As(err, &unavailable) {
+		payload["tool"] = unavailable.Tool
+		payload["unavailable_reason"] = unavailable.Reason
 	}
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {

@@ -39,6 +39,7 @@ type AttachOptions struct {
 	TOTPCode   string
 	JWT        string
 	APIKey     string
+	Quart      bool
 }
 
 // TokenProvider obtains a fresh Dashboard JWT and its username from a hosted AstrBot daemon.
@@ -63,6 +64,7 @@ type Manager struct {
 	refreshMu      sync.Mutex
 	mode           Mode
 	baseURL        string
+	quart          bool
 	username       string
 	password       string
 	totpSecret     string
@@ -142,6 +144,7 @@ func (m *Manager) ConfigureAttach(opts AttachOptions) error {
 	defer m.mu.Unlock()
 
 	m.baseURL = baseURL
+	m.quart = opts.Quart
 	m.desktopKey = ""
 	m.hostedProvider = nil
 	m.username = strings.TrimSpace(opts.Username)
@@ -284,6 +287,7 @@ func (m *Manager) refreshSingleFlight(ctx context.Context, forceRefresh bool, fa
 	m.mu.RLock()
 	mode := m.mode
 	baseURL := m.baseURL
+	quart := m.quart
 	curToken := m.jwtToken
 	expires := m.jwtExpiresAt
 	desktopKey := m.desktopKey
@@ -324,7 +328,11 @@ func (m *Manager) refreshSingleFlight(ctx context.Context, forceRefresh bool, fa
 				return "", "", fmt.Errorf("generate TOTP code: %w", err)
 			}
 		}
-		newToken, user, err = m.loginWithPassword(ctx, baseURL, username, password, code)
+		path := "/api/v1/auth/login"
+		if quart {
+			path = "/api/auth/login"
+		}
+		newToken, user, err = m.loginWithPassword(ctx, baseURL+path, username, password, code)
 	default:
 		return "", "", fmt.Errorf("cannot refresh auth mode %q", mode)
 	}
@@ -375,8 +383,8 @@ func (m *Manager) exchangeDesktopSession(ctx context.Context, baseURL, secret st
 	return decodeAuthTokenResponse("desktop-session", resp)
 }
 
-func (m *Manager) loginWithPassword(ctx context.Context, baseURL, username, password, totpCode string) (string, string, error) {
-	if baseURL == "" || username == "" || password == "" {
+func (m *Manager) loginWithPassword(ctx context.Context, loginURL, username, password, totpCode string) (string, string, error) {
+	if loginURL == "" || username == "" || password == "" {
 		return "", "", fmt.Errorf("base URL, username, and password are required for login")
 	}
 	payload := map[string]any{
@@ -390,7 +398,7 @@ func (m *Manager) loginWithPassword(ctx context.Context, baseURL, username, pass
 	if err != nil {
 		return "", "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/auth/login", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, loginURL, bytes.NewReader(raw))
 	if err != nil {
 		return "", "", err
 	}

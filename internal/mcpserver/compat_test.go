@@ -1,0 +1,110 @@
+package mcpserver
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Astrhub/astrbot-mcp-go/internal/config"
+)
+
+func testRuntime(t *testing.T) *Runtime {
+	t.Helper()
+	cfg := config.Default()
+	cfg.CacheDir = t.TempDir()
+	rt, err := NewRuntime(cfg, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rt
+}
+
+func TestAttachQuartRequiresVerifiedLegacyVersion(t *testing.T) {
+	for _, version := range []string{"4.25.2", "4.30.3", "unknown"} {
+		t.Run(version, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/stat/start-time":
+					fmt.Fprint(w, `{"status":"ok","data":{"start_time":12345}}`)
+				case "/api/stat/version":
+					if r.Header.Get("Authorization") == "" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					fmt.Fprintf(w, `{"status":"ok","data":{"version":%q}}`, version)
+				case "/api/stat/get":
+					fmt.Fprint(w, `{"status":"ok","data":{"total":1}}`)
+				default:
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+			}))
+			defer srv.Close()
+			rt := testRuntime(t)
+			ctx := context.Background()
+			_, err := rt.ConnectAttach(ctx, map[string]any{"url": srv.URL, "jwt": "test-session"})
+			if version != "4.25.2" {
+				if err == nil || rt.Client.BaseURL() != "" {
+					t.Fatal("an unverified Quart instance remained connected")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.Catalog.Call(ctx, rt.Gate, rt.ensureBackend, "get_system_stats", nil); err != nil {
+				t.Fatal(err)
+			}
+			if hits := rt.Catalog.Search("list_agent_configs", "", rt.Gate, true, 50, false, false); hits.MatchedCount != 0 {
+				for _, hit := range hits.Results {
+					if hit.Name == "list_agent_configs" {
+						t.Fatal("missing Quart tool advertised as available")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCatalogChecksLiveMethodAndRequiredQueryOnReconnect(t *testing.T) {
+	query := "profile_revision"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/stats/versions":
+			fmt.Fprint(w, `{"status":"ok","data":{"astrbot_version":"4.30.3"}}`)
+		case "/api/v1/stats/start-time":
+			fmt.Fprint(w, `{"status":"ok","data":{"start_time":12345}}`)
+		case "/api/v1/openapi.json":
+			fmt.Fprintf(w, `{"openapi":"3.1.0","paths":{"/api/v1/agent-configs":{"post":{}},"/api/v1/sessions/overrides":{"get":{"parameters":[{"in":"query","name":%q,"required":true}]}}}}`, query)
+		default:
+			t.Errorf("unexpected upstream call: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	rt := testRuntime(t)
+	ctx := context.Background()
+	connect := func() {
+		t.Helper()
+		if _, err := rt.ConnectAttach(ctx, map[string]any{"url": srv.URL}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect()
+	for _, name := range []string{"list_agent_configs", "get_session_overrides"} {
+		hit := rt.Catalog.Search(name, "", rt.Gate, false, 1, false, false).Results[0]
+		if hit.AvailableInCurrentMode || hit.UnavailableReason == "" {
+			t.Fatalf("incompatible tool advertised: %+v", hit)
+		}
+		if _, err := rt.Catalog.Call(ctx, rt.Gate, rt.ensureBackend, name, map[string]any{"umo": "test"}); err == nil {
+			t.Fatalf("unexpected success calling %s", name)
+		}
+	}
+	query = "umo"
+	connect()
+	hit := rt.Catalog.Search("get_session_overrides", "", rt.Gate, true, 1, false, false).Results[0]
+	if hit.Name != "get_session_overrides" || hit.AvailableOnInstance == nil || !*hit.AvailableOnInstance {
+		t.Fatalf("stale instance contract: %+v", hit)
+	}
+}

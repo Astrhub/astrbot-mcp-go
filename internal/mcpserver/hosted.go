@@ -84,50 +84,31 @@ func (r *Runtime) connectHostedRecord(ctx context.Context, rec hostd.Record, inf
 		return nil, fmt.Errorf("hosted AstrBot %s has no AstrBot URL", info.ID)
 	}
 	hostClient := hostd.NewClient(rec.ControlURL, rec.ControlToken)
-	provider := hostedTokenProvider(hostClient)
-	if err := r.Auth.ConfigureHosted(info.AstrBotURL, provider); err != nil {
+	api := r.newConnection(info.AstrBotURL)
+	if err := api.Target().Auth.ConfigureHosted(info.AstrBotURL, hostedTokenProvider(hostClient)); err != nil {
 		return nil, err
 	}
-	r.Client.SetBaseURL(info.AstrBotURL)
-
-	result := map[string]any{
-		"connection_mode": ConnHosted,
-		"host":            info,
-		"base_url":        info.AstrBotURL,
-		"persistent":      true,
-		"capability_mode": r.Gate.Current(),
-	}
+	result := map[string]any{"host": info, "persistent": true, "reachable": info.Running}
 	if info.Running {
-		if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
-			r.resetConnection()
+		if err := api.Target().Auth.EnsureAuthenticated(ctx); err != nil {
 			return nil, fmt.Errorf("connect hosted AstrBot %s: %w", info.ID, err)
 		}
-		startTime, err := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
+		startTime, err := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
 		if err != nil {
-			r.resetConnection()
 			return nil, fmt.Errorf("hosted AstrBot %s is unreachable: %w", info.ID, err)
 		}
-		versions, _ := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
-		result["reachable"] = true
 		result["start_time"] = startTime
-		result["versions"] = versions
+		result["versions"], _ = api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
 	} else {
-		result["reachable"] = false
 		result["warning"] = "The host daemon is alive but AstrBot is stopped; process output remains available and restart_astrbot can start it again."
 	}
-
-	r.mu.Lock()
-	r.hostClient = hostClient
-	r.connMode = ConnHosted
-	r.mu.Unlock()
-	result["auth"] = r.Auth.Status()
+	r.publishConnection(ctx, api, ConnHosted, hostClient, info.Running, result)
 	return result, nil
 }
 
 func (r *Runtime) resetConnection() {
-	r.Auth.Reset()
-	r.Client.SetBaseURL("")
 	r.mu.Lock()
+	r.Client.SetTarget(r.newConnection("").Target())
 	r.hostClient = nil
 	r.connMode = ConnNone
 	r.mu.Unlock()
@@ -183,17 +164,16 @@ func (r *Runtime) restartHosted(ctx context.Context, hostClient *hostd.Client) (
 	if err != nil {
 		return nil, err
 	}
-	if err := r.Auth.ConfigureHosted(status.AstrBotURL, hostedTokenProvider(hostClient)); err != nil {
+	api := r.newConnection(status.AstrBotURL)
+	if err := api.Target().Auth.ConfigureHosted(status.AstrBotURL, hostedTokenProvider(hostClient)); err != nil {
 		return nil, err
 	}
-	r.Client.SetBaseURL(status.AstrBotURL)
-	if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
+	if err := api.Target().Auth.EnsureAuthenticated(ctx); err != nil {
+		r.resetConnection()
 		return nil, fmt.Errorf("hosted AstrBot restarted but authentication failed: %w", err)
 	}
-	return map[string]any{
-		"connection_mode": ConnHosted,
-		"host":            status,
-		"instance":        status.Process,
-		"auth":            r.Auth.Status(),
-	}, nil
+	versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
+	result := map[string]any{"host": status, "instance": status.Process, "versions": versions}
+	r.publishConnection(ctx, api, ConnHosted, hostClient, true, result)
+	return result, nil
 }

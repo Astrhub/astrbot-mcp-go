@@ -460,7 +460,10 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 			if err != nil {
 				return nil, err
 			}
-			runtimes, _ := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/agent-runtimes", nil, nil, client.RequestOptions{})
+			runtimes, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/agent-runtimes", nil, nil, client.RequestOptions{})
+			if err != nil {
+				return nil, err
+			}
 			return map[string]any{
 				"agent_configs": redact.Data(configs),
 				"runtimes":      runtimes,

@@ -66,7 +66,11 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 			}
 		case r.URL.Path == "/api/v1/openapi.json":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"openapi":"3.1.0","info":{"title":"Live AstrBot","version":"4.30"},"paths":{"/api/v1/plugins":{"get":{"summary":"List plugins","tags":["Plugins"],"x-astrbot-scope":"plugin"}}}}`))
+			_, _ = w.Write([]byte(`{"openapi":"3.1.0","info":{"title":"Live AstrBot","version":"4.30"},"paths":{
+				"/api/v1/plugins":{"get":{"summary":"List plugins","tags":["Plugins"],"x-astrbot-scope":"plugin"}},
+				"/api/v1/plugins/failed/{plugin_id}/reload":{"post":{}},
+				"/api/v1/chat/sessions/new":{"get":{}},"/api/v1/chat":{"post":{}}
+			}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "unknown path " + r.URL.Path})

@@ -15,6 +15,8 @@ type SearchHit struct {
 	Summary                string          `json:"summary"`
 	MinMode                capability.Mode `json:"min_mode"`
 	AvailableInCurrentMode bool            `json:"available_in_current_mode"`
+	AvailableOnInstance    *bool           `json:"available_on_instance,omitempty"`
+	UnavailableReason      string          `json:"unavailable_reason,omitempty"`
 	Risk                   ToolRisk        `json:"risk"`
 	Score                  int             `json:"score"`
 	InputSchema            map[string]any  `json:"input_schema,omitempty"`
@@ -105,12 +107,14 @@ func (c *Catalog) Search(
 	qTrim := strings.TrimSpace(query)
 	tokens := expandTokens(qTrim)
 
+	checks := c.checks()
 	var hits []SearchHit
 	for _, def := range c.All() {
 		if catFilter != "" && strings.ToLower(def.Category) != catFilter {
 			continue
 		}
-		avail := gate == nil || gate.Allows(def.MinMode)
+		reason, checked := checks[def.Name]
+		avail := (gate == nil || gate.Allows(def.MinMode)) && reason == ""
 		if onlyAvailable && !avail {
 			continue
 		}
@@ -131,6 +135,11 @@ func (c *Catalog) Search(
 			AvailableInCurrentMode: avail,
 			Risk:                   def.Risk,
 			Score:                  score,
+		}
+		if checked {
+			supported := reason == ""
+			hit.AvailableOnInstance = &supported
+			hit.UnavailableReason = reason
 		}
 		if includeSchema {
 			hit.InputSchema = def.InputSchema
@@ -166,7 +175,7 @@ func (c *Catalog) Search(
 		res.MaxLocked = gate.MaxLocked()
 	}
 	if listCategories || (qTrim == "" && catFilter == "") {
-		res.Categories = c.Categories(gate)
+		res.Categories = c.categories(gate, checks)
 	}
 	return res
 }

@@ -282,9 +282,7 @@ func (s *Store) loadSpec(ctx context.Context, source string, refresh bool) (*cac
 		return s.loadOfficial(ctx, refresh)
 	case "auto":
 		if s.apiClient != nil && s.apiClient.BaseURL() != "" {
-			if spec, err := s.loadLive(ctx, refresh); err == nil {
-				return spec, nil
-			}
+			return s.loadLive(ctx, refresh)
 		}
 		return s.loadOfficial(ctx, refresh)
 	default:
@@ -293,18 +291,27 @@ func (s *Store) loadSpec(ctx context.Context, source string, refresh bool) (*cac
 }
 
 func (s *Store) loadLive(ctx context.Context, refresh bool) (*cachedSpec, error) {
-	if s.apiClient == nil || s.apiClient.BaseURL() == "" {
+	return s.loadInstance(ctx, s.apiClient, refresh)
+}
+
+func (s *Store) loadInstance(ctx context.Context, api *client.Client, refresh bool) (*cachedSpec, error) {
+	if api == nil || api.BaseURL() == "" {
 		return nil, fmt.Errorf("no connected AstrBot instance for live OpenAPI spec")
 	}
-	baseURL := s.apiClient.BaseURL()
-	cacheKey := "live:" + baseURL
+	api = api.Snapshot()
+	target := api.Target()
+	if target.Quart {
+		return nil, fmt.Errorf("the Quart dashboard has no live OpenAPI document; source=official is a reference for newer versions")
+	}
+	baseURL := target.BaseURL
+	cacheKey := "live:" + baseURL + ":" + target.Version
 	if !refresh {
 		if spec := s.getCached(cacheKey); spec != nil {
 			return spec, nil
 		}
 	}
 
-	status, _, rawBytes, err := s.apiClient.DoRaw(ctx, http.MethodGet, "/api/v1/openapi.json", nil, nil, "", client.RequestOptions{
+	status, _, rawBytes, err := api.DoRaw(ctx, http.MethodGet, "/api/v1/openapi.json", nil, nil, "", client.RequestOptions{
 		SkipAuth: true,
 		Timeout:  15 * time.Second,
 	})
@@ -320,6 +327,45 @@ func (s *Store) loadLive(ctx context.Context, refresh bool) (*cachedSpec, error)
 	}
 	s.putCached(cacheKey, spec)
 	return spec, nil
+}
+
+// LiveOperations reads fresh method, path and required query contracts from the actual instance.
+func (s *Store) LiveOperations(ctx context.Context, api *client.Client) (map[string][]string, error) {
+	spec, err := s.loadInstance(ctx, api, true)
+	if err != nil {
+		return nil, err
+	}
+	if spec.openapiVer == "" || len(spec.endpoints) == 0 {
+		return nil, fmt.Errorf("instance did not return an OpenAPI document with operations")
+	}
+	paths, _ := spec.raw["paths"].(map[string]any)
+	ops := make(map[string][]string, len(spec.endpoints))
+	for _, ep := range spec.endpoints {
+		item, _ := paths[ep.Path].(map[string]any)
+		required := map[string]bool{}
+		for _, params := range []any{item["parameters"], ep.RawOperation["parameters"]} {
+			entries, _ := params.([]any)
+			for _, entry := range entries {
+				param, _ := entry.(map[string]any)
+				if ref, ok := param["$ref"].(string); ok {
+					resolved, _ := lookupJSONPointer(spec.raw, ref)
+					param, _ = resolved.(map[string]any)
+				}
+				if param["in"] == "query" {
+					required[asString(param["name"])] = asBool(param["required"])
+				}
+			}
+		}
+		var names []string
+		for name, needed := range required {
+			if needed {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		ops[ep.Method+" "+ep.Path] = names
+	}
+	return ops, nil
 }
 
 func (s *Store) loadOfficial(ctx context.Context, refresh bool) (*cachedSpec, error) {

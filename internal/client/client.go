@@ -47,11 +47,10 @@ type RequestOptions struct {
 // Client talks to AstrBot's native FastAPI /api/v1 endpoints with automatic JWT refresh.
 type Client struct {
 	mu         sync.RWMutex
-	baseURL    string
+	target     Target
 	timeout    time.Duration
 	httpClient *http.Client
 	streamHTTP *http.Client
-	auth       *auth.Manager
 }
 
 // New creates a Client sharing an auth.Manager.
@@ -60,28 +59,18 @@ func New(baseURL string, timeout time.Duration, authMgr *auth.Manager) *Client {
 		timeout = 30 * time.Second
 	}
 	return &Client{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		target:  Target{BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Auth: authMgr},
 		timeout: timeout,
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
 		streamHTTP: &http.Client{},
-		auth:       authMgr,
 	}
 }
 
 // BaseURL returns the configured AstrBot base URL.
 func (c *Client) BaseURL() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.baseURL
-}
-
-// SetBaseURL updates the target AstrBot base URL.
-func (c *Client) SetBaseURL(baseURL string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	return c.Target().BaseURL
 }
 
 // HTTPClient returns the underlying HTTP client.
@@ -187,7 +176,18 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query map[stri
 
 // DoRaw sends an HTTP request with automatic single-retry on 401 token refresh.
 func (c *Client) DoRaw(ctx context.Context, method, path string, query map[string]string, body []byte, contentType string, opts RequestOptions) (int, http.Header, []byte, error) {
-	fullURL, err := c.buildURL(path, query)
+	target := c.Target()
+	if target.Quart {
+		legacy, ok := quartReads[path]
+		if !ok || method != http.MethodGet {
+			return 0, nil, nil, fmt.Errorf("%s %s is unavailable on the Quart dashboard", method, path)
+		}
+		if path == "/api/v1/stats/versions" {
+			opts.SkipAuth = false
+		}
+		path = legacy
+	}
+	fullURL, err := buildURL(target.BaseURL, path, query)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -214,8 +214,8 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 		}
 
 		usedHeader := ""
-		if !opts.SkipAuth && c.auth != nil {
-			usedHeader, err = c.auth.ApplyToRequest(ctx, req)
+		if !opts.SkipAuth && target.Auth != nil {
+			usedHeader, err = target.Auth.ApplyToRequest(ctx, req)
 			if err != nil {
 				return 0, nil, nil, err
 			}
@@ -231,8 +231,8 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 			return 0, nil, nil, fmt.Errorf("read response %s %s: %w", method, path, readErr)
 		}
 
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && !opts.SkipAuth && c.auth != nil {
-			if refreshErr := c.auth.Refresh(ctx, usedHeader); refreshErr == nil {
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && !opts.SkipAuth && target.Auth != nil {
+			if refreshErr := target.Auth.Refresh(ctx, usedHeader); refreshErr == nil {
 				continue
 			}
 		}
@@ -333,7 +333,11 @@ func (c *Client) Download(ctx context.Context, path string, query map[string]str
 
 // StreamSSE opens an SSE endpoint and invokes onEvent for each decoded event.
 func (c *Client) StreamSSE(ctx context.Context, method, path string, query map[string]string, body any, headers map[string]string, onEvent func(SSEEvent) bool) error {
-	fullURL, err := c.buildURL(path, query)
+	target := c.Target()
+	if target.Quart {
+		return fmt.Errorf("SSE tools are unavailable on the Quart dashboard")
+	}
+	fullURL, err := buildURL(target.BaseURL, path, query)
 	if err != nil {
 		return err
 	}
@@ -364,8 +368,8 @@ func (c *Client) StreamSSE(ctx context.Context, method, path string, query map[s
 		}
 
 		usedHeader := ""
-		if c.auth != nil {
-			usedHeader, err = c.auth.ApplyToRequest(ctx, req)
+		if target.Auth != nil {
+			usedHeader, err = target.Auth.ApplyToRequest(ctx, req)
 			if err != nil {
 				return err
 			}
@@ -376,10 +380,10 @@ func (c *Client) StreamSSE(ctx context.Context, method, path string, query map[s
 			return fmt.Errorf("SSE %s %s failed: %w", method, path, err)
 		}
 
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && c.auth != nil {
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && target.Auth != nil {
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
-			if refreshErr := c.auth.Refresh(ctx, usedHeader); refreshErr == nil {
+			if refreshErr := target.Auth.Refresh(ctx, usedHeader); refreshErr == nil {
 				continue
 			}
 		}
@@ -425,8 +429,7 @@ func (c *Client) StreamSSE(ctx context.Context, method, path string, query map[s
 	return fmt.Errorf("SSE %s %s exhausted retries", method, path)
 }
 
-func (c *Client) buildURL(path string, query map[string]string) (string, error) {
-	base := c.BaseURL()
+func buildURL(base, path string, query map[string]string) (string, error) {
 	if base == "" {
 		return "", fmt.Errorf("no AstrBot instance connected; call start_astrbot or connect_astrbot first")
 	}
