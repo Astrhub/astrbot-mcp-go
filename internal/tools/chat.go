@@ -323,8 +323,16 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		Aliases:         []string{"session-overrides", "session-rules"},
 		Keywords:        []string{"session", "override", "rule", "umo"},
 		RequiresBackend: true,
-		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
-			return d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/sessions/overrides", nil, nil, client.RequestOptions{})
+		InputSchema: engine.ObjectSchema(map[string]any{
+			"umo":        map[string]any{"type": "string", "description": "Exact unified message origin."},
+			"profile_id": map[string]any{"type": "string", "description": "Optional profile to preview; omit to follow session routing."},
+		}, []string{"umo"}),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			q := map[string]string{"umo": engine.ArgString(args, "umo", "")}
+			if profile := engine.ArgString(args, "profile_id", ""); profile != "" {
+				q["profile_id"] = profile
+			}
+			return d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/sessions/overrides", q, nil, client.RequestOptions{})
 		},
 	})
 

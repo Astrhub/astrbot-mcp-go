@@ -48,3 +48,19 @@ func TestConversationListFilterAndHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionOverridesRequiresUMOAndForwardsProfile(t *testing.T) {
+	cat := chatCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/sessions/overrides" || r.URL.Query().Get("umo") != "test:GroupMessage:1" || r.URL.Query().Get("profile_id") != "p1" {
+			t.Errorf("unexpected override lookup: %s", r.URL)
+		}
+		fmt.Fprint(w, `{"status":"ok","data":{"overrides":{}}}`)
+	})
+	if _, err := cat.Call(context.Background(), nil, nil, "get_session_overrides", nil); err == nil {
+		t.Fatal("expected a validation error for a missing umo")
+	}
+	_, err := cat.Call(context.Background(), nil, nil, "get_session_overrides", map[string]any{"umo": "test:GroupMessage:1", "profile_id": "p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
