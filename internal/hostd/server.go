@@ -127,7 +127,7 @@ func Start(ctx context.Context, opts RunOptions) (*Server, error) {
 	mux.HandleFunc("/status", s.requireAuth(s.handleStatus))
 	mux.HandleFunc("/token", s.requireAuth(s.handleToken))
 	mux.HandleFunc("/output", s.requireAuth(s.handleOutput))
-	mux.HandleFunc("/file-logs", s.requireAuth(s.handleFileLogs))
+	mux.HandleFunc(fileLogsPath, s.requireAuth(s.handleFileLogs))
 	mux.HandleFunc("/restart", s.requireAuth(s.handleRestart))
 	mux.HandleFunc("/stop", s.requireAuth(s.handleStop))
 

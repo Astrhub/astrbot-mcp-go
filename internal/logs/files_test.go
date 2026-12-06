@@ -1,13 +1,16 @@
 package logs
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
 )
@@ -108,5 +111,49 @@ func TestFileSearchRejectsOverBudgetSetsBeforeReadingLogs(t *testing.T) {
 				t.Fatalf("expected %s limit before reading log contents, got %v", kind, err)
 			}
 		})
+	}
+}
+
+func TestFileScanContinuesAfterOversizeRecords(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, dir, "cmd_config.json", `{"log_file_enable":true,"log_file_path":"bot.log"}`)
+	prefix := "[2026-01-02 00:00:00.000] [Core] [INFO] [test:1]: "
+	last := "[2026-01-03 00:00:00.000] [Core] [INFO] [test:1]: "
+	half := strings.Repeat("x", maxRecordBytes/2)
+	writeFixture(t, dir, "bot.log", prefix+"match before\r\n"+prefix+half+half+"\n"+prefix+"match hidden\n"+half+"\n"+half+"\nstill hidden\n"+last+"match after")
+	source := FileSource{DataDir: dir, Zone: "UTC"}
+	query := FileQuery{Options: Options{Limit: 10, Query: "match"}}
+	result, err := source.Search(t.Context(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Complete || result.SkippedOversize != 2 || result.Scanned != 4 || result.Window != 4 || result.Matched != 2 || result.Count != 2 {
+		t.Fatalf("wrong partial scan counts: complete=%t skipped=%d scanned=%d window=%d matched=%d count=%d", result.Complete, result.SkippedOversize, result.Scanned, result.Window, result.Matched, result.Count)
+	}
+	if !strings.HasSuffix(result.Logs[0].Message, "match before") || !strings.HasSuffix(result.Logs[1].Message, "match after") {
+		t.Fatal("valid neighbors were lost or an oversized record was included")
+	}
+	since := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	query.Since = &since
+	result, err = source.Search(t.Context(), query)
+	if err != nil || !result.Complete || result.SkippedOversize != 0 || result.Scanned != 4 || result.Window != 1 || result.Matched != 1 {
+		t.Fatalf("oversize data outside the window affected results: %+v, %v", result, err)
+	}
+}
+
+func TestFileLineSizeBoundaryAndReadError(t *testing.T) {
+	reader := bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", maxRecordBytes)+"\r\nlast"), 64<<10)
+	line, oversize, err := readLogLine(t.Context(), reader)
+	if err != nil || oversize || len(line) != maxRecordBytes {
+		t.Fatalf("exact-size CRLF line: length=%d oversize=%t err=%v", len(line), oversize, err)
+	}
+	line, oversize, err = readLogLine(t.Context(), reader)
+	if err != nil || oversize || string(line) != "last" {
+		t.Fatalf("unterminated final line: %q, %v", line, err)
+	}
+	failure := errors.New("log read failed")
+	reader.Reset(io.MultiReader(strings.NewReader("partial line"), iotest.ErrReader(failure)))
+	if _, _, err := readLogLine(t.Context(), reader); !errors.Is(err, failure) {
+		t.Fatalf("I/O error was treated as a complete line: %v", err)
 	}
 }

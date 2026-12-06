@@ -81,6 +81,9 @@ func (c *Client) Output(ctx context.Context, lines int, stream string) (OutputRe
 	return out, nil
 }
 
+// The versioned route prevents a client from starting an unbounded scan on an older host.
+const fileLogsPath = "/file-logs/v2"
+
 // FileLogs searches retained files on the supervising host rather than on the MCP client's filesystem.
 func (c *Client) FileLogs(ctx context.Context, query logs.FileQuery) (logs.FileResult, error) {
 	var out logs.FileResult
@@ -88,7 +91,7 @@ func (c *Client) FileLogs(ctx context.Context, query logs.FileQuery) (logs.FileR
 	if err != nil {
 		return out, err
 	}
-	err = c.request(ctx, c.httpClient, http.MethodPost, "/file-logs", nil, bytes.NewReader(body), &out)
+	err = c.request(ctx, c.httpClient, http.MethodPost, fileLogsPath, nil, bytes.NewReader(body), &out)
 	return out, err
 }
 
