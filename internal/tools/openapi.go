@@ -29,7 +29,7 @@ func registerOpenAPI(cat *engine.Catalog, d *Deps) {
 			"method":      map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE"}, "description": "Filter by HTTP method."},
 			"scope":       map[string]any{"type": "string", "description": "Filter by x-astrbot-scope (e.g. plugin, config, chat, bot, provider)."},
 			"path_prefix": map[string]any{"type": "string", "description": "Filter by path prefix (e.g. /api/v1/plugins)."},
-			"source":      map[string]any{"type": "string", "enum": []string{"auto", "live", "official"}, "description": "auto (default) prefers live connected instance and falls back to official docs.astrbot.app/openapi.json."},
+			"source":      map[string]any{"type": "string", "enum": []string{"auto", "live", "official"}, "description": "auto uses the connected instance, or official documentation when disconnected."},
 			"top_k":       map[string]any{"type": "integer", "description": "Maximum endpoints to return (default 20, max 100)."},
 			"refresh":     map[string]any{"type": "boolean", "description": "Force refresh cached OpenAPI spec."},
 		}, nil),

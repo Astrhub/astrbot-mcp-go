@@ -12,6 +12,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
+	"github.com/Astrhub/astrbot-mcp-go/internal/redact"
 )
 
 func registerChat(cat *engine.Catalog, d *Deps) {
@@ -259,23 +260,44 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		Keywords:        []string{"conversation", "history", "chat", "audit"},
 		RequiresBackend: true,
 		InputSchema: engine.ObjectSchema(map[string]any{
-			"page":      map[string]any{"type": "integer", "description": "Page number (default 1)."},
-			"page_size": map[string]any{"type": "integer", "description": "Items per page (default 20)."},
-			"search":    map[string]any{"type": "string", "description": "Optional search keyword."},
-			"platform":  map[string]any{"type": "string", "description": "Optional platform filter."},
+			"page":            map[string]any{"type": "integer", "description": "Page number (default 1)."},
+			"page_size":       map[string]any{"type": "integer", "description": "Items per page (1..100, default 20)."},
+			"search":          map[string]any{"type": "string", "description": "Optional search keyword."},
+			"platform":        map[string]any{"type": "string", "description": "Platform ID or comma-separated platform IDs."},
+			"include_history": map[string]any{"type": "boolean", "description": "Include message history (default false)."},
 		}, nil),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			includeHistory := engine.ArgBool(args, "include_history", false)
 			q := map[string]string{
-				"page":      strconv.Itoa(max(engine.ArgInt(args, "page", 1), 1)),
-				"page_size": strconv.Itoa(max(engine.ArgInt(args, "page_size", 20), 1)),
+				"page":            strconv.Itoa(max(engine.ArgInt(args, "page", 1), 1)),
+				"page_size":       strconv.Itoa(min(max(engine.ArgInt(args, "page_size", 20), 1), 100)),
+				"include_history": strconv.FormatBool(includeHistory),
 			}
 			if s := engine.ArgString(args, "search", ""); s != "" {
 				q["search"] = s
 			}
 			if p := engine.ArgString(args, "platform", ""); p != "" {
-				q["platform"] = p
+				q["platforms"] = p
 			}
-			return d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/conversations", q, nil, client.RequestOptions{})
+			data, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/conversations", q, nil, client.RequestOptions{})
+			if err != nil {
+				return nil, err
+			}
+			page, _ := data.(map[string]any)
+			rows, ok := page["conversations"].([]any)
+			if !ok {
+				return nil, errors.New("invalid conversation page; try a smaller page_size")
+			}
+			if !includeHistory {
+				for _, row := range rows {
+					conversation, ok := row.(map[string]any)
+					if !ok {
+						return nil, errors.New("invalid conversation metadata")
+					}
+					delete(conversation, "history")
+				}
+			}
+			return page, nil
 		},
 	})
 
@@ -302,8 +324,20 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		Aliases:         []string{"session-overrides", "session-rules"},
 		Keywords:        []string{"session", "override", "rule", "umo"},
 		RequiresBackend: true,
-		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
-			return d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/sessions/overrides", nil, nil, client.RequestOptions{})
+		InputSchema: engine.ObjectSchema(map[string]any{
+			"umo":        map[string]any{"type": "string", "description": "Exact unified message origin."},
+			"profile_id": map[string]any{"type": "string", "description": "Omit for the effective session profile, pass an empty string to preview routing, or supply a profile ID."},
+		}, []string{"umo"}),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			q := map[string]string{"umo": engine.ArgString(args, "umo", "")}
+			if profile, ok := args["profile_id"].(string); ok {
+				q["profile_id"] = profile
+			}
+			data, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/sessions/overrides", q, nil, client.RequestOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return redact.Data(data), nil
 		},
 	})
 

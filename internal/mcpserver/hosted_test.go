@@ -66,7 +66,7 @@ func TestHostedReconnectOutputStopAndRestart(t *testing.T) {
 	if _, err := rt2.ConnectHosted(ctx, map[string]any{"host_id": "test-host"}); err != nil {
 		t.Fatalf("reconnect hosted instance: %v", err)
 	}
-	output, err := rt2.Catalog.Call(ctx, rt2.Gate, rt2.ensureBackend, "get_process_output", map[string]any{"lines": 10})
+	output, err := rt2.callTool(ctx, "get_process_output", map[string]any{"lines": 10})
 	if err != nil || !strings.Contains(fmt.Sprint(output), "hosted test output") {
 		t.Fatalf("get_process_output = %v, %v", output, err)
 	}

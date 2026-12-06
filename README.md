@@ -4,14 +4,14 @@
 
 ## 核心特性
 
-- **零插件直连**：不需要安装任何额外 AstrBot 网关插件，直接对接 AstrBot `v4.30+` 原生 `/api/v1/*` 接口。
+- **零插件直连**：AstrBot 4.26 起使用原生 `/api/v1/*`。连接时根据实例的实时 OpenAPI 核对工具所需的方法、路径和必填查询参数。旧版 Quart Dashboard 通过版本核验后可用密码或 JWT 接入（实测 4.25.2）；接入需要登录前可读的就绪接口，4.10.2 不具备此条件。Quart 模式只提供 `get_system_stats` 和 `list_conversations` 两项业务查询。
 - **三种连接模式与 Dashboard JWT**：
   - **Managed 托管模式**：MCP 加载时默认不拉起子进程，按需通过 `start_astrbot` 启动本地 AstrBot，自动注入 `ASTRBOT_DESKTOP_MANAGED=1` 与随机 256 位 `ASTRBOT_DESKTOP_SESSION_SECRET`，通过 `/api/v1/auth/desktop-session` 免密换取满血 Dashboard JWT；支持单实例 lockfile 冲突保护、跨平台防孤儿（Windows Job Object / Linux `Pdeathsig` + 进程组）与崩溃 stdout/stderr 环形捕获。
   - **Hosted 常驻模式**：通过 `start_astrbot(persist=true)` 或 `astrbot-mcp host start` 启动独立 host daemon，AstrBot 生命周期不随 MCP 会话结束；支持按 `host_id`、`host_name` 或目录重新接管，控制 token 仅保存在权限为 `0600` 的注册表中，进程停止后仍可读取环形输出并重启。
   - **Attach 接入模式**：通过 `connect_astrbot` 连接本地或远端 AstrBot，支持账号密码登录（含 RFC 6238 TOTP 自动验证码）、预置 JWT 以及 API Key 降级，并在 401 时做单飞刷新以避开登录限流。
 - **默认只读 + 档位热变更**：初始默认 `audit`（只读审计），`ASTRBOT_CAPABILITY_MODE` 仅决定启动默认档位，不影响运行期通过 `set_capability_mode` 在 `audit` / `dev` / `full` 之间热切换；仅当显式配置 `ASTRBOT_MAX_CAPABILITY_MODE` 时施加不可突破的硬上限。
 - **极简顶层 + 中英文搜索引擎**：顶层仅暴露 8 个核心工具，降低上下文 Token 占用；40+ 项插件、日志、Trace、对话测试、运维审计工具通过 `search_tools` / `call_tool` 按需发现调用（支持 `ASTRBOT_TOOL_EXPOSURE=all` 平铺模式）。
-- **实时与官方 OpenAPI 文档查询**：支持离线或在线检索 AstrBot OpenAPI v1 规范（优先已连实例的 `/api/v1/openapi.json`，自动回退至官方 `https://docs.astrbot.app/openapi.json` 并做磁盘缓存），自动展开 `$ref` Schema 与所需 Scope。
+- **OpenAPI 查询**：连接后默认查询实例规范；还没有连接时使用官方文档。指定 `source: "official"` 可查阅官网快照，它不参与实例兼容性判断。
 - **双层 `.astrbot-mcp/` 目录约定**：同时支持全局 `~/.astrbot-mcp/`（多插件仓库共用本体与缓存）和项目/AstrBot 根目录便携 `.astrbot-mcp/`（本体与配置同目录、凭据分离并自带 `.gitignore`）。
 
 ## 快速开始
@@ -154,6 +154,24 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 | `call_tool` | 调用搜索引擎中的业务工具，入参校验失败时自动返回精确 Schema |
 
 搜索引擎五大业务分类：`observability`、`plugins`、`chat`、`ops`、`openapi`。
+
+`search_tools` 的工具列表始终在顶层 `results`。联合检索增加 `openapi` 或 `openapi_error`，不再使用旧的 `tools.results`。支持结构化输出的客户端可直接读取 `structuredContent`；传 `top_k: 1000, include_schema: false` 可一次浏览完整目录。
+
+`list_conversations` 默认只返回会话元数据。用 `platform` 按平台筛选，需要正文时传 `include_history: true`。在不支持服务端省略正文的旧版上，MCP 会在返回前移除 `history`。
+
+`get_session_overrides` 需要精确的 `umo`。省略 `profile_id` 会读取会话当前生效的配置；传空字符串可预览路由决定的配置，传具体 ID 可预览指定配置。返回的配置会脱敏。
+
+连接结果中的 `api_era` 和 `server_version` 表示实际识别的后端。目录里的 `available_on_instance: false` 和 `unavailable_reason` 说明工具为何不适用；多种调用形式只要有一种匹配就可发现。没有核对实例规范时不返回此字段，规范读取失败的原因见 `catalog_warning`。平铺模式的 `tools/list` 会随连接同步移除或恢复工具。
+
+部分动作兼容时工具仍可发现，`unavailable_actions` 列出缺失动作及原因。调用前会核对本次选中的动作；Attach 仅在有日志历史接口时提供 `get_logs`，Managed 和 Hosted 仍可读取本实例的进程输出。
+
+一次工具调用始终使用同一连接的目录、凭据与数据源。切换实例只影响后续调用，不会把已开始的查询或配置写回转到新实例。
+
+并发连接或断开时，以较晚的显式请求为准；被取代的握手不会发布连接或改变权限档位。多个工具同时触发按需连接时共用正在进行的连接。
+
+`list_traces` 默认合并摘要、详情、span 和事件中的模型归属，去重后返回 `models_used`；只有一个模型来源时也返回 `provider_id` 和 `model`。每页最多查 10 条候选链路，传 `include_model: false` 可跳过详情查询并取最多 100 条。`model` 和 `provider_id` 按同一次调用精确筛选当前页；`candidate_total` 是筛选前的候选总数，空页也应继续使用 `history.cursor`，直到游标为空。
+
+`get_logs.window_count` 是本次读取的原始日志条数，`matched_count` 是筛选后、合并重复项前的条数，`count` 是最终返回条数。`total_count` 保留为 `window_count` 的别名。Attach 模式只能查询实例提供的日志窗口。
 
 ## CLI 子命令
 

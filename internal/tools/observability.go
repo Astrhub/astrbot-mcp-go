@@ -138,7 +138,12 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 			source := "api"
 			apiErrMsg := ""
 
-			if d.Client.BaseURL() != "" {
+			if d.Client.BaseURL() != "" && d.requireAction("get_logs", "history") == nil {
+				if liveSec > 0 {
+					if err := d.requireAction("get_logs", "live"); err != nil {
+						return nil, err
+					}
+				}
 				data, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/logs/history", nil, nil, client.RequestOptions{})
 				if err != nil {
 					apiErrMsg = err.Error()
@@ -169,25 +174,14 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				}
 			}
 
-			if len(rawEntries) == 0 && d.HostedOutput != nil {
-				out, err := d.HostedOutput(ctx, max(limit*2, 120), "all")
+			if len(rawEntries) == 0 && d.Output != nil {
+				out, err := d.Output(ctx, max(limit*2, 120), "all")
 				if err != nil {
-					if apiErrMsg != "" {
-						apiErrMsg += "; "
-					}
-					apiErrMsg += "hosted process output: " + err.Error()
-				} else if out != nil {
-					source = "hosted_process_output"
-					rawEntries = append(rawEntries, processOutputLogEntries(out.Lines)...)
+					return nil, fmt.Errorf("read %s: %w", d.OutputSource, err)
 				}
-			}
-
-			// Fallback to managed process stdout/stderr if backend is unavailable or crashed.
-			if len(rawEntries) == 0 && d.Supervisor != nil {
-				tail := d.Supervisor.TailOutput(max(limit*2, 120))
-				if len(tail) > 0 {
-					source = "managed_process_output"
-					rawEntries = append(rawEntries, processOutputLogEntries(tail)...)
+				if len(out.Lines) > 0 || apiErrMsg == "" {
+					source = d.OutputSource
+					rawEntries = processOutputLogEntries(out.Lines)
 				}
 			}
 
@@ -195,7 +189,7 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				return nil, fmt.Errorf("failed to fetch logs: %s", apiErrMsg)
 			}
 
-			entries := logs.Process(logs.Normalize(rawEntries), logs.Options{
+			entries, matched := logs.Process(logs.Normalize(rawEntries), logs.Options{
 				View:        view,
 				FilterNoise: filterNoise,
 				Level:       level,
@@ -204,11 +198,13 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 				Redact:      doRedact,
 			})
 			res := map[string]any{
-				"source":      source,
-				"view":        view,
-				"total_count": len(rawEntries),
-				"count":       len(entries),
-				"logs":        entries,
+				"source":        source,
+				"view":          view,
+				"total_count":   len(rawEntries),
+				"window_count":  len(rawEntries),
+				"matched_count": matched,
+				"count":         len(entries),
+				"logs":          entries,
 			}
 			if apiErrMsg != "" {
 				res["api_warning"] = apiErrMsg
@@ -236,28 +232,16 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 			stream := engine.ArgString(args, "stream", "all")
 			query := engine.ArgString(args, "query", "")
 
-			if d.HostedOutput != nil {
-				out, err := d.HostedOutput(ctx, max(n*2, 200), stream)
-				if err != nil {
-					return nil, err
-				}
-				if out != nil {
-					filtered := filterProcessOutput(out.Lines, n, stream, query)
-					return map[string]any{
-						"status": out.Status,
-						"count":  len(filtered),
-						"lines":  filtered,
-					}, nil
-				}
-			}
-
-			if d.Supervisor == nil {
+			if d.Output == nil {
 				return map[string]any{"running": false, "lines": []any{}}, nil
 			}
-			all := d.Supervisor.TailOutput(max(n*2, 200))
-			filtered := filterProcessOutput(all, n, stream, query)
+			out, err := d.Output(ctx, max(n*2, 200), stream)
+			if err != nil {
+				return nil, err
+			}
+			filtered := filterProcessOutput(out.Lines, n, stream, query)
 			return map[string]any{
-				"status": d.Supervisor.Status(),
+				"status": out.Status,
 				"count":  len(filtered),
 				"lines":  filtered,
 			}, nil
@@ -274,50 +258,19 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 		Keywords:        []string{"trace", "span", "errors", "plugins", "models", "audit"},
 		RequiresBackend: true,
 		InputSchema: engine.ObjectSchema(map[string]any{
-			"limit":   map[string]any{"type": "integer", "description": "Page size 1..100 (default 30)."},
-			"page":    map[string]any{"type": "integer", "description": "Page number (default 1)."},
-			"cursor":  map[string]any{"type": "string", "description": "Optional pagination cursor."},
-			"query":   map[string]any{"type": "string", "description": "Search text inside traces."},
-			"errors":  map[string]any{"type": "boolean", "description": "Only return traces containing errors."},
-			"models":  map[string]any{"type": "boolean", "description": "Only return traces involving LLM calls."},
-			"plugins": map[string]any{"type": "boolean", "description": "Only return traces involving plugin execution."},
+			"limit":         map[string]any{"type": "integer", "description": "Candidate page size: up to 10 with model attribution, or 100 without it (default 30 before clamping)."},
+			"page":          map[string]any{"type": "integer", "description": "One-based page; use page 1 with a cursor."},
+			"cursor":        map[string]any{"type": "string", "description": "Continue from history.cursor, even if the previous model-filtered page had no matches."},
+			"include_model": map[string]any{"type": "boolean", "description": "Include model attribution; disable to skip trace detail lookups (default true)."},
+			"model":         map[string]any{"type": "string", "description": "Keep traces using this exact model on the candidate page; implies include_model."},
+			"provider_id":   map[string]any{"type": "string", "description": "Keep traces using this provider on the candidate page; implies include_model."},
+			"query":         map[string]any{"type": "string", "description": "Search text inside traces."},
+			"errors":        map[string]any{"type": "boolean", "description": "Only return traces containing errors."},
+			"models":        map[string]any{"type": "boolean", "description": "Only return traces involving LLM calls."},
+			"plugins":       map[string]any{"type": "boolean", "description": "Only return traces involving plugin execution."},
 		}, nil),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			limit := engine.ArgInt(args, "limit", 30)
-			if limit < 1 {
-				limit = 1
-			}
-			if limit > 100 {
-				limit = 100
-			}
-			q := map[string]string{
-				"limit": strconv.Itoa(limit),
-				"page":  strconv.Itoa(max(engine.ArgInt(args, "page", 1), 1)),
-			}
-			if cur := engine.ArgString(args, "cursor", ""); cur != "" {
-				q["cursor"] = cur
-			}
-			if kw := engine.ArgString(args, "query", ""); kw != "" {
-				q["query"] = kw
-			}
-			if engine.ArgBool(args, "errors", false) {
-				q["errors"] = "true"
-			}
-			if engine.ArgBool(args, "models", false) {
-				q["models"] = "true"
-			}
-			if engine.ArgBool(args, "plugins", false) {
-				q["plugins"] = "true"
-			}
-			history, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/trace/history", q, nil, client.RequestOptions{})
-			if err != nil {
-				return nil, err
-			}
-			settings, _ := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/trace/settings", nil, nil, client.RequestOptions{})
-			return map[string]any{
-				"settings": settings,
-				"history":  history,
-			}, nil
+			return listTraces(ctx, d.Client, args)
 		},
 	})
 

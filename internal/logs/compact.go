@@ -90,8 +90,8 @@ func Normalize(raw []any) []Entry {
 	return out
 }
 
-// Process applies filtering, optional redaction, deduplication, and tail truncation.
-func Process(entries []Entry, opts Options) []Entry {
+// Process returns the displayed tail and the number of matches before deduplication or truncation.
+func Process(entries []Entry, opts Options) ([]Entry, int) {
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 100
@@ -119,6 +119,7 @@ func Process(entries []Entry, opts Options) []Entry {
 		filtered = append(filtered, e)
 	}
 
+	matched := len(filtered)
 	if compact {
 		deduped := make([]Entry, 0, len(filtered))
 		for _, e := range filtered {
@@ -142,7 +143,7 @@ func Process(entries []Entry, opts Options) []Entry {
 	if len(filtered) > limit {
 		filtered = filtered[len(filtered)-limit:]
 	}
-	return filtered
+	return filtered, matched
 }
 
 func isNoise(msg string) bool {

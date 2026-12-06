@@ -66,7 +66,11 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 			}
 		case r.URL.Path == "/api/v1/openapi.json":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"openapi":"3.1.0","info":{"title":"Live AstrBot","version":"4.30"},"paths":{"/api/v1/plugins":{"get":{"summary":"List plugins","tags":["Plugins"],"x-astrbot-scope":"plugin"}}}}`))
+			_, _ = w.Write([]byte(`{"openapi":"3.1.0","info":{"title":"Live AstrBot","version":"4.30"},"paths":{
+				"/api/v1/plugins":{"get":{"summary":"List plugins","tags":["Plugins"],"x-astrbot-scope":"plugin"}},
+				"/api/v1/plugins/failed/{plugin_id}/reload":{"post":{}},
+				"/api/v1/chat/sessions/new":{"get":{}},"/api/v1/chat":{"post":{}}
+			}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "unknown path " + r.URL.Path})
@@ -114,6 +118,29 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 	})
 	if connRes.IsError {
 		t.Fatalf("connect_astrbot error: %s", firstText(connRes))
+	}
+
+	for _, include := range []bool{false, true} {
+		found := mustCallTool(t, cs, "search_tools", map[string]any{"query": "plugin", "include_openapi": include})
+		var page map[string]any
+		if err := json.Unmarshal([]byte(firstText(found)), &page); err != nil {
+			t.Fatal(err)
+		}
+		if page["results"] == nil || page["tools"] != nil || (page["openapi"] != nil) != include || found.StructuredContent == nil {
+			t.Fatalf("unexpected search envelope with include_openapi=%t", include)
+		}
+	}
+	all := mustCallTool(t, cs, "search_tools", map[string]any{"top_k": 1000, "include_schema": false})
+	if all.IsError {
+		t.Fatalf("full catalog search failed: %s", firstText(all))
+	}
+	var catalog struct {
+		Total   int `json:"total_tools"`
+		Results []map[string]any
+	}
+	wantCount := len(rt.current().catalog.All())
+	if err := json.Unmarshal([]byte(firstText(all)), &catalog); err != nil || wantCount == 0 || catalog.Total != wantCount || len(catalog.Results) != wantCount {
+		t.Fatalf("catalog has %d results, reports %d, registered %d, err=%v", len(catalog.Results), catalog.Total, wantCount, err)
 	}
 
 	// 3. Audit mode allows list_plugins & search_openapi, rejects reload_plugin.

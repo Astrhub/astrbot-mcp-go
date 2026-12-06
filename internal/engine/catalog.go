@@ -56,8 +56,10 @@ func (e *ValidationError) Error() string {
 
 // Catalog stores all searchable domain tools and dispatches validated invocations.
 type Catalog struct {
-	order []string
-	byKey map[string]ToolDef
+	order              []string
+	byKey              map[string]ToolDef
+	InstanceChecks     func() map[string]string
+	UnavailableActions map[string]map[string]string
 }
 
 // NewCatalog creates an empty domain tool catalog.
@@ -99,8 +101,29 @@ func (c *Catalog) All() []ToolDef {
 	return out
 }
 
+// UnavailableError identifies a tool whose contract is not supported by the connected instance.
+type UnavailableError struct {
+	Tool   string
+	Reason string
+}
+
+func (e *UnavailableError) Error() string {
+	return fmt.Sprintf("%s is unavailable on this instance: %s", e.Tool, e.Reason)
+}
+
+func (c *Catalog) checks() map[string]string {
+	if c.InstanceChecks == nil {
+		return nil
+	}
+	return c.InstanceChecks()
+}
+
 // Categories returns sorted per-category counts for the current capability mode.
 func (c *Catalog) Categories(gate *capability.Gate) []CategorySummary {
+	return c.categories(gate, c.checks())
+}
+
+func (c *Catalog) categories(gate *capability.Gate, checks map[string]string) []CategorySummary {
 	counts := make(map[string]*CategorySummary)
 	for _, name := range c.order {
 		def := c.byKey[name]
@@ -110,7 +133,7 @@ func (c *Catalog) Categories(gate *capability.Gate) []CategorySummary {
 			counts[def.Category] = item
 		}
 		item.Total++
-		if gate == nil || gate.Allows(def.MinMode) {
+		if (gate == nil || gate.Allows(def.MinMode)) && checks[def.Name] == "" {
 			item.Available++
 		}
 	}
@@ -130,7 +153,7 @@ func (c *Catalog) Categories(gate *capability.Gate) []CategorySummary {
 func (c *Catalog) Call(
 	ctx context.Context,
 	gate *capability.Gate,
-	ensureBackend func(context.Context) error,
+	loadBackend func(context.Context) (*Catalog, error),
 	name string,
 	args map[string]any,
 ) (any, error) {
@@ -143,16 +166,21 @@ func (c *Catalog) Call(
 			return nil, err
 		}
 	}
+	if reason := c.checks()[def.Name]; reason != "" {
+		return nil, &UnavailableError{Tool: name, Reason: reason}
+	}
 	if args == nil {
 		args = map[string]any{}
 	}
 	if err := ValidateArgs(def, args); err != nil {
 		return nil, err
 	}
-	if def.RequiresBackend && ensureBackend != nil {
-		if err := ensureBackend(ctx); err != nil {
+	if def.RequiresBackend && loadBackend != nil {
+		connected, err := loadBackend(ctx)
+		if err != nil {
 			return nil, err
 		}
+		return connected.Call(ctx, gate, nil, def.Name, args)
 	}
 	return def.Handler(ctx, args)
 }

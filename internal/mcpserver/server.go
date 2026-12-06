@@ -20,7 +20,6 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
-	"github.com/Astrhub/astrbot-mcp-go/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -39,16 +38,15 @@ type Runtime struct {
 	Version      string
 	Config       config.Config
 	Gate         *capability.Gate
-	Auth         *auth.Manager
-	Client       *client.Client
 	Supervisor   *supervisor.Supervisor
-	OpenAPI      *openapi.Store
-	Catalog      *engine.Catalog
 	HostRegistry *hostd.Registry
 
-	mu         sync.Mutex
-	hostClient *hostd.Client
-	connMode   ConnectionMode
+	mu            sync.Mutex
+	active        *connection
+	flatServer    *mcp.Server
+	changing      *connectionChange
+	lifecycleSlot chan struct{}
+	modeEpoch     uint64
 }
 
 // NewRuntime initializes all runtime components from the resolved configuration.
@@ -57,62 +55,36 @@ func NewRuntime(cfg config.Config, version string) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	timeout := time.Duration(cfg.TimeoutSec) * time.Second
-	authMgr := auth.NewManager(&http.Client{Timeout: timeout})
-	apiClient := client.New("", timeout, authMgr)
-	sup := supervisor.New(cfg.CacheDir, cfg.OutputBufferLines)
-	oaStore := openapi.NewStore(apiClient, cfg.OpenAPIDocURL, cfg.CacheDir, time.Duration(cfg.OpenAPICacheTTL)*time.Second)
-	cat := engine.NewCatalog()
-
 	rt := &Runtime{
-		Version:      version,
-		Config:       cfg,
-		Gate:         gate,
-		Auth:         authMgr,
-		Client:       apiClient,
-		Supervisor:   sup,
-		OpenAPI:      oaStore,
-		Catalog:      cat,
-		HostRegistry: hostd.NewRegistry(cfg.HostRegistryDirs...),
-		connMode:     ConnNone,
+		Version:       version,
+		Config:        cfg,
+		Gate:          gate,
+		Supervisor:    supervisor.New(cfg.CacheDir, cfg.OutputBufferLines),
+		HostRegistry:  hostd.NewRegistry(cfg.HostRegistryDirs...),
+		lifecycleSlot: make(chan struct{}, 1),
 	}
-
-	tools.RegisterAll(cat, &tools.Deps{
-		Config:       &rt.Config,
-		Gate:         rt.Gate,
-		Client:       rt.Client,
-		Supervisor:   rt.Supervisor,
-		OpenAPI:      rt.OpenAPI,
-		HostedOutput: rt.hostedOutput,
-	})
+	rt.active = rt.bindConnection(rt.newConnection(""), ConnNone, nil)
 	return rt, nil
 }
 
 // MaybeEagerStart executes eager auto-start or auto-connect policies at server startup.
 func (r *Runtime) MaybeEagerStart(ctx context.Context) error {
-	if r.Config.AutoConnect == "eager" {
-		_, connected, err := r.tryConnectHosted(ctx, map[string]any{})
-		if connected || err != nil {
-			return err
-		}
-	}
-	if r.Config.AutoStart == "eager" && r.Config.HasManagedTarget() {
-		_, err := r.StartManaged(ctx, map[string]any{})
-		return err
-	}
-	if r.Config.AutoConnect == "eager" && r.Config.URL != "" && r.Config.HasAttachCredentials() {
-		_, err := r.ConnectAttach(ctx, map[string]any{})
-		return err
-	}
-	return nil
+	_, _, err := r.change(ctx, true, "", nil, func(ctx context.Context, _ map[string]any) (any, error) {
+		return r.autoConnect(ctx, "eager")
+	})
+	return err
 }
 
 // Close terminates a session-scoped Managed child and leaves hosted daemons running.
 func (r *Runtime) Close(ctx context.Context) error {
-	if r.Supervisor != nil {
-		return r.Supervisor.Stop(ctx)
-	}
-	return nil
+	_, err := r.explicit(ctx, "", nil, func(ctx context.Context, _ map[string]any) (any, error) {
+		if err := r.Supervisor.Stop(ctx); err != nil {
+			return nil, err
+		}
+		r.resetConnection()
+		return nil, nil
+	})
+	return err
 }
 
 // BuildServer constructs an *mcp.Server with the 8 core tools and optional flat catalog exposure.
@@ -132,22 +104,15 @@ func (r *Runtime) BuildServer() *mcp.Server {
 	r.registerTopLevelTools(srv)
 
 	if r.Config.ToolExposure == "all" {
-		for _, def := range r.Catalog.All() {
-			toolDef := def
-			srv.AddTool(&mcp.Tool{
-				Name:        toolDef.Name,
-				Description: fmt.Sprintf("[%s | min:%s] %s", toolDef.Category, toolDef.MinMode, toolDef.Summary),
-				InputSchema: toolDef.InputSchema,
-				Annotations: toolAnnotations(toolDef.Risk),
-			}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				args, err := decodeArgs(req)
-				if err != nil {
-					return errorResult(err), nil
-				}
-				out, err := r.Catalog.Call(ctx, r.Gate, r.ensureBackend, toolDef.Name, args)
-				return resultOrError(out, err), nil
-			})
+		r.mu.Lock()
+		r.flatServer = srv
+		checks := r.active.api.Target().ToolChecks
+		for _, def := range r.active.catalog.All() {
+			if checks[def.Name] == "" {
+				r.addFlatTool(def)
+			}
 		}
+		r.mu.Unlock()
 	}
 
 	return srv
@@ -284,13 +249,13 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 		if err != nil {
 			return errorResult(err), nil
 		}
-		change, err := r.Gate.SetMode(target, engine.ArgString(args, "reason", ""))
+		change, err := r.setMode(target, engine.ArgString(args, "reason", ""))
 		if err != nil {
 			return errorResult(err), nil
 		}
 		return resultOrError(map[string]any{
 			"change":     change,
-			"categories": r.Catalog.Categories(r.Gate),
+			"categories": r.current().catalog.Categories(r.Gate),
 		}, nil), nil
 	})
 
@@ -301,19 +266,27 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 		InputSchema: engine.ObjectSchema(map[string]any{
 			"query":           map[string]any{"type": "string", "description": "Search keyword in English or Chinese (e.g. 'reload plugin', '重载插件', 'trace', '日志', 'openapi')."},
 			"category":        map[string]any{"type": "string", "enum": []string{"observability", "plugins", "chat", "ops", "openapi"}, "description": "Optional category filter."},
-			"only_available":  map[string]any{"type": "boolean", "description": "Only return tools permitted by the current capability mode (default false)."},
+			"only_available":  map[string]any{"type": "boolean", "description": "Only return tools permitted in this mode and not known to be incompatible with this instance (default false)."},
 			"include_schema":  map[string]any{"type": "boolean", "description": "Include exact input_schema for matched tools (default true)."},
 			"list_categories": map[string]any{"type": "boolean", "description": "Include per-category summary counts."},
 			"include_openapi": map[string]any{"type": "boolean", "description": "Also search matching AstrBot OpenAPI v1 endpoints for query."},
-			"top_k":           map[string]any{"type": "integer", "description": "Maximum tools to return (default 10, max 50)."},
+			"top_k":           map[string]any{"type": "integer", "description": "Maximum results (default 10). Use total_tools to browse the complete catalog."},
 		}, nil),
+		OutputSchema: engine.ObjectSchema(map[string]any{
+			"results":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"total_tools":   map[string]any{"type": "integer"},
+			"matched_count": map[string]any{"type": "integer"},
+			"openapi":       map[string]any{"type": "object"},
+			"openapi_error": map[string]any{"type": "string"},
+		}, []string{"results", "total_tools", "matched_count"}),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args, err := decodeArgs(req)
 		if err != nil {
 			return errorResult(err), nil
 		}
 		query := engine.ArgString(args, "query", "")
-		res := r.Catalog.Search(
+		c := r.current()
+		res := c.catalog.Search(
 			query,
 			engine.ArgString(args, "category", ""),
 			r.Gate,
@@ -322,23 +295,28 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			engine.ArgBool(args, "include_schema", true),
 			engine.ArgBool(args, "list_categories", false),
 		)
+		out := struct {
+			engine.SearchResult
+			OpenAPI      *openapi.SearchResult `json:"openapi,omitempty"`
+			OpenAPIError string                `json:"openapi_error,omitempty"`
+		}{SearchResult: res}
 		if engine.ArgBool(args, "include_openapi", false) && query != "" {
-			oaRes, oaErr := r.OpenAPI.Search(ctx, openapi.SearchQuery{
+			oaRes, oaErr := c.docs.Search(ctx, openapi.SearchQuery{
 				Source: "auto",
 				Query:  query,
 				TopK:   8,
 			})
-			out := map[string]any{
-				"tools": res,
-			}
 			if oaErr != nil {
-				out["openapi_error"] = oaErr.Error()
+				out.OpenAPIError = oaErr.Error()
 			} else {
-				out["openapi"] = oaRes
+				out.OpenAPI = &oaRes
 			}
-			return resultOrError(out, nil), nil
 		}
-		return resultOrError(res, nil), nil
+		result := resultOrError(out, nil)
+		if !result.IsError {
+			result.StructuredContent = out
+		}
+		return result, nil
 	})
 
 	srv.AddTool(&mcp.Tool{
@@ -359,23 +337,12 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			return errorResult(fmt.Errorf("missing required argument \"name\"")), nil
 		}
 		callArgs := engine.ArgMap(args, "arguments")
-		out, err := r.Catalog.Call(ctx, r.Gate, r.ensureBackend, name, callArgs)
+		out, err := r.callTool(ctx, name, callArgs)
 		return resultOrError(out, err), nil
 	})
 }
 
-// StartManaged launches a managed local AstrBot subprocess and authenticates via desktop-session.
-func (r *Runtime) StartManaged(ctx context.Context, args map[string]any) (any, error) {
-	if modeStr := engine.ArgString(args, "capability_mode", ""); modeStr != "" {
-		target, err := capability.ParseMode(modeStr)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := r.Gate.SetMode(target, "start_astrbot"); err != nil {
-			return nil, err
-		}
-	}
-
+func (r *Runtime) startManaged(ctx context.Context, args map[string]any) (any, error) {
 	opts := supervisor.StartOptions{
 		Dir:            engine.ArgString(args, "dir", r.Config.AstrBotDir),
 		Cmd:            engine.ArgString(args, "cmd", r.Config.AstrBotCmd),
@@ -398,43 +365,22 @@ func (r *Runtime) StartManaged(ctx context.Context, args map[string]any) (any, e
 		return nil, err
 	}
 
-	r.Auth.ConfigureDesktopSession(started.BaseURL, started.SessionSecret)
-	r.Client.SetBaseURL(started.BaseURL)
-	if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
+	api := r.newConnection(started.BaseURL)
+	api.Target().Auth.ConfigureDesktopSession(started.BaseURL, started.SessionSecret)
+	if err := api.Target().Auth.EnsureAuthenticated(ctx); err != nil {
 		_ = r.Supervisor.Stop(context.Background())
-		r.Auth.Reset()
-		r.Client.SetBaseURL("")
 		return nil, fmt.Errorf("AstrBot started at %s but desktop-session auth failed: %w", started.BaseURL, err)
 	}
-
-	r.mu.Lock()
-	r.connMode = ConnManaged
-	r.mu.Unlock()
-
-	versions, _ := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
-
-	return map[string]any{
-		"connection_mode": ConnManaged,
-		"instance":        started,
-		"auth":            r.Auth.Status(),
-		"capability_mode": r.Gate.Current(),
-		"versions":        versions,
-	}, nil
+	versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
+	result := map[string]any{"instance": started, "versions": versions}
+	out, err := r.publishConnection(ctx, api, ConnManaged, nil, true, result)
+	if err != nil {
+		return nil, errors.Join(err, r.Supervisor.Stop(context.Background()))
+	}
+	return out, nil
 }
 
-// ConnectAttach connects to an existing local or remote AstrBot instance.
-func (r *Runtime) ConnectAttach(ctx context.Context, args map[string]any) (any, error) {
-	if modeStr := engine.ArgString(args, "capability_mode", ""); modeStr != "" {
-		target, err := capability.ParseMode(modeStr)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := r.Gate.SetMode(target, "connect_astrbot"); err != nil {
-			return nil, err
-		}
-	}
-
-	// Stop our managed child only if we were previously managing one? Keep managed stopped on switch only if explicit.
+func (r *Runtime) connectAttach(ctx context.Context, args map[string]any) (any, error) {
 	targetURL := engine.ArgString(args, "url", r.Config.URL)
 	if targetURL == "" {
 		return nil, fmt.Errorf("url is required (or configure ASTRBOT_URL)")
@@ -449,41 +395,18 @@ func (r *Runtime) ConnectAttach(ctx context.Context, args map[string]any) (any, 
 		JWT:        engine.ArgString(args, "jwt", r.Config.JWT),
 		APIKey:     engine.ArgString(args, "api_key", r.Config.APIKey),
 	}
-	if err := r.Auth.ConfigureAttach(opts); err != nil {
-		return nil, err
-	}
-	r.Client.SetBaseURL(opts.BaseURL)
-
-	// Verify reachability via public start-time/versions probe.
-	startTime, err := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
+	api := r.newConnection(targetURL)
+	result, err := attachHandshake(ctx, api, opts)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach AstrBot at %s: %w", opts.BaseURL, err)
-	}
-	if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
 		return nil, err
 	}
-
-	r.mu.Lock()
-	r.connMode = ConnAttach
-	r.mu.Unlock()
-
-	versions, _ := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
-	return map[string]any{
-		"connection_mode": ConnAttach,
-		"base_url":        r.Client.BaseURL(),
-		"auth":            r.Auth.Status(),
-		"capability_mode": r.Gate.Current(),
-		"start_time":      startTime,
-		"versions":        versions,
-	}, nil
+	return r.publishConnection(ctx, api, ConnAttach, nil, true, result)
 }
 
-// Stop terminates a Managed or hosted instance, or detaches from an external instance.
-func (r *Runtime) Stop(ctx context.Context, args map[string]any) (any, error) {
-	r.mu.Lock()
-	prev := r.connMode
-	hostClient := r.hostClient
-	r.mu.Unlock()
+// stop terminates a Managed or hosted instance, or detaches from an external instance.
+func (r *Runtime) stop(ctx context.Context, args map[string]any) (any, error) {
+	c := r.current()
+	prev, hostClient := c.mode, c.host
 
 	var stoppedManaged, stoppedHosted bool
 	shutdownHost := engine.ArgBool(args, "shutdown_host", false)
@@ -503,13 +426,7 @@ func (r *Runtime) Stop(ctx context.Context, args map[string]any) (any, error) {
 		stoppedManaged = true
 	}
 
-	r.Auth.Reset()
-	r.Client.SetBaseURL("")
-	r.mu.Lock()
-	r.hostClient = nil
-	r.connMode = ConnNone
-	r.mu.Unlock()
-
+	r.resetConnection()
 	return map[string]any{
 		"previous_mode":   prev,
 		"stopped_managed": stoppedManaged,
@@ -519,19 +436,16 @@ func (r *Runtime) Stop(ctx context.Context, args map[string]any) (any, error) {
 	}, nil
 }
 
-// Restart restarts AstrBot in Managed, hosted, or Attach mode (requires dev capability).
-func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error) {
+func (r *Runtime) restart(ctx context.Context, args map[string]any) (any, error) {
 	if err := r.Gate.Require(capability.ModeDev, "restart_astrbot"); err != nil {
 		return nil, err
 	}
-	if err := r.ensureBackend(ctx); err != nil {
+	if _, err := r.autoConnect(ctx, "lazy"); err != nil {
 		return nil, err
 	}
 
-	r.mu.Lock()
-	mode := r.connMode
-	hostClient := r.hostClient
-	r.mu.Unlock()
+	c := r.current()
+	mode, hostClient := c.mode, c.host
 	if mode == ConnHosted {
 		if hostClient == nil {
 			return nil, fmt.Errorf("hosted connection has no host client")
@@ -544,23 +458,27 @@ func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error)
 		if err != nil {
 			return nil, err
 		}
-		r.Auth.ConfigureDesktopSession(restarted.BaseURL, restarted.SessionSecret)
-		r.Client.SetBaseURL(restarted.BaseURL)
-		if err := r.Auth.EnsureAuthenticated(ctx); err != nil {
+		api := r.newConnection(restarted.BaseURL)
+		api.Target().Auth.ConfigureDesktopSession(restarted.BaseURL, restarted.SessionSecret)
+		if err := api.Target().Auth.EnsureAuthenticated(ctx); err != nil {
+			r.resetConnection()
 			return nil, err
 		}
-		return map[string]any{
-			"connection_mode": ConnManaged,
-			"instance":        restarted,
-			"auth":            r.Auth.Status(),
-		}, nil
+		versions, _ := api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true})
+		result := map[string]any{"instance": restarted, "versions": versions}
+		out, err := r.publishConnection(ctx, api, ConnManaged, nil, true, result)
+		if err != nil {
+			r.resetConnection()
+			return nil, errors.Join(err, r.Supervisor.Stop(context.Background()))
+		}
+		return out, nil
 	}
 
 	// Attach mode: capture previous start_time, call /api/v1/system/restart, and poll until new start_time.
-	before, _ := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
+	before, _ := c.api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
 	beforeStr := fmt.Sprint(before)
 
-	if _, err := r.Client.DoJSON(ctx, http.MethodPost, "/api/v1/system/restart", nil, nil, client.RequestOptions{}); err != nil {
+	if _, err := c.api.DoJSON(ctx, http.MethodPost, "/api/v1/system/restart", nil, nil, client.RequestOptions{}); err != nil {
 		return nil, err
 	}
 
@@ -572,7 +490,7 @@ func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error)
 			return nil, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
-		after, err := r.Client.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
+		after, err := c.api.DoJSON(ctx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true})
 		if err == nil && fmt.Sprint(after) != beforeStr {
 			return map[string]any{
 				"connection_mode": ConnAttach,
@@ -584,33 +502,17 @@ func (r *Runtime) Restart(ctx context.Context, args map[string]any) (any, error)
 	return nil, fmt.Errorf("timed out after %s waiting for remote AstrBot restart", timeout)
 }
 
-func (r *Runtime) hostedOutput(ctx context.Context, lines int, stream string) (*hostd.OutputResponse, error) {
-	r.mu.Lock()
-	mode := r.connMode
-	client := r.hostClient
-	r.mu.Unlock()
-	if mode != ConnHosted || client == nil {
-		return nil, nil
-	}
-	out, err := client.Output(ctx, lines, stream)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // InstanceStatus returns the full non-sensitive operational status snapshot.
 func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[string]any {
-	r.mu.Lock()
-	mode := r.connMode
-	hostClient := r.hostClient
-	r.mu.Unlock()
+	c := r.current()
+	mode, api, hostClient := c.mode, c.api, c.host
+	target := api.Target()
 
 	status := map[string]any{
 		"mcp_version":     r.Version,
 		"connection_mode": mode,
-		"base_url":        r.Client.BaseURL(),
-		"auth":            r.Auth.Status(),
+		"base_url":        target.BaseURL,
+		"auth":            target.Auth.Status(),
 		"capability_mode": r.Gate.Current(),
 		"initial_mode":    r.Gate.Initial(),
 		"max_mode":        r.Gate.MaxMode(),
@@ -622,10 +524,11 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 		"home_dir":        r.Config.HomeDir,
 		"project_dir":     r.Config.ProjectDir,
 		"portable_dir":    r.Config.PortableDir,
-		"catalog_count":   len(r.Catalog.All()),
+		"catalog_count":   len(c.catalog.All()),
 		"managed_process": r.Supervisor.Status(),
 	}
 
+	instanceFields(status, target)
 	if mode == ConnHosted && hostClient != nil {
 		hostCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		hostStatus, err := hostClient.Status(hostCtx)
@@ -638,53 +541,52 @@ func (r *Runtime) InstanceStatus(ctx context.Context, outputLines int) map[strin
 		}
 	}
 
-	if r.Client.BaseURL() != "" {
+	if api.BaseURL() != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if st, err := r.Client.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
+		if st, err := api.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/start-time", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
 			status["reachable"] = true
 			status["start_time"] = st
 		} else {
 			status["reachable"] = false
 			status["reach_error"] = err.Error()
 		}
-		if ver, err := r.Client.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
+		if ver, err := api.DoJSON(probeCtx, http.MethodGet, "/api/v1/stats/versions", nil, nil, client.RequestOptions{SkipAuth: true}); err == nil {
 			status["versions"] = ver
 		}
 	}
 
-	if outputLines > 0 {
-		out, err := r.hostedOutput(ctx, outputLines, "all")
+	if outputLines > 0 && c.output != nil {
+		out, err := c.output(ctx, outputLines, "all")
 		if err != nil {
 			status["process_output_error"] = err.Error()
-		} else if out != nil {
+		} else {
 			status["process_output_tail"] = out.Lines
-		} else if r.Supervisor != nil {
-			status["process_output_tail"] = r.Supervisor.TailOutput(outputLines)
 		}
 	}
 	return status
 }
 
-func (r *Runtime) ensureBackend(ctx context.Context) error {
-	if r.Client.BaseURL() != "" {
-		return nil
+func (r *Runtime) autoConnect(ctx context.Context, policy string) (any, error) {
+	if r.current().mode != ConnNone {
+		return nil, nil
 	}
-	if r.Config.AutoConnect == "lazy" {
-		_, connected, err := r.tryConnectHosted(ctx, map[string]any{})
+	if r.Config.AutoConnect == policy {
+		out, connected, err := r.tryConnectHosted(ctx, nil)
 		if connected || err != nil {
-			return err
+			return out, err
 		}
 	}
-	if r.Config.AutoStart == "lazy" && r.Config.HasManagedTarget() {
-		_, err := r.StartManaged(ctx, map[string]any{})
-		return err
+	if r.Config.AutoStart == policy && r.Config.HasManagedTarget() {
+		return r.startManaged(ctx, nil)
 	}
-	if r.Config.AutoConnect == "lazy" && r.Config.URL != "" && r.Config.HasAttachCredentials() {
-		_, err := r.ConnectAttach(ctx, map[string]any{})
-		return err
+	if r.Config.AutoConnect == policy && r.Config.URL != "" && r.Config.HasAttachCredentials() {
+		return r.connectAttach(ctx, nil)
 	}
-	return fmt.Errorf("no AstrBot instance is active; call start_astrbot or connect_astrbot first")
+	if policy == "eager" {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("no AstrBot instance is active; call start_astrbot or connect_astrbot first")
 }
 
 func decodeArgs(req *mcp.CallToolRequest) (map[string]any, error) {
@@ -725,6 +627,11 @@ func errorResult(err error) *mcp.CallToolResult {
 	if errors.As(err, &valErr) {
 		payload["validation_error"] = valErr.Message
 		payload["input_schema"] = valErr.InputSchema
+	}
+	var unavailable *engine.UnavailableError
+	if errors.As(err, &unavailable) {
+		payload["tool"] = unavailable.Tool
+		payload["unavailable_reason"] = unavailable.Reason
 	}
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {
