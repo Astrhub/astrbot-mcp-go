@@ -10,16 +10,17 @@ import (
 
 // SearchHit describes one matched tool from Catalog.Search.
 type SearchHit struct {
-	Name                   string          `json:"name"`
-	Category               string          `json:"category"`
-	Summary                string          `json:"summary"`
-	MinMode                capability.Mode `json:"min_mode"`
-	AvailableInCurrentMode bool            `json:"available_in_current_mode"`
-	AvailableOnInstance    *bool           `json:"available_on_instance,omitempty"`
-	UnavailableReason      string          `json:"unavailable_reason,omitempty"`
-	Risk                   ToolRisk        `json:"risk"`
-	Score                  int             `json:"score"`
-	InputSchema            map[string]any  `json:"input_schema,omitempty"`
+	Name                   string            `json:"name"`
+	Category               string            `json:"category"`
+	Summary                string            `json:"summary"`
+	MinMode                capability.Mode   `json:"min_mode"`
+	AvailableInCurrentMode bool              `json:"available_in_current_mode"`
+	AvailableOnInstance    *bool             `json:"available_on_instance,omitempty"`
+	UnavailableReason      string            `json:"unavailable_reason,omitempty"`
+	UnavailableActions     map[string]string `json:"unavailable_actions,omitempty"`
+	Risk                   ToolRisk          `json:"risk"`
+	Score                  int               `json:"score"`
+	InputSchema            map[string]any    `json:"input_schema,omitempty"`
 }
 
 // SearchResult is returned by search_tools.
@@ -131,6 +132,7 @@ func (c *Catalog) Search(
 			MinMode:                def.MinMode,
 			AvailableInCurrentMode: avail,
 			Risk:                   def.Risk,
+			UnavailableActions:     c.UnavailableActions[def.Name],
 			Score:                  score,
 		}
 		if checked {

@@ -138,7 +138,12 @@ func registerObservability(cat *engine.Catalog, d *Deps) {
 			source := "api"
 			apiErrMsg := ""
 
-			if d.Client.BaseURL() != "" {
+			if d.Client.BaseURL() != "" && d.requireAction("get_logs", "history") == nil {
+				if liveSec > 0 {
+					if err := d.requireAction("get_logs", "live"); err != nil {
+						return nil, err
+					}
+				}
 				data, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/logs/history", nil, nil, client.RequestOptions{})
 				if err != nil {
 					apiErrMsg = err.Error()

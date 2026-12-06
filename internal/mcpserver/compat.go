@@ -114,7 +114,8 @@ func (r *Runtime) publishConnection(ctx context.Context, api *client.Client, mod
 		if err != nil {
 			target.CatalogWarning = err.Error()
 		} else {
-			target.ToolChecks = tools.FastAPIChecks(ops)
+			target.ToolChecks, target.UnavailableActions = tools.FastAPIChecks(ops, c.output != nil)
+			c.catalog.UnavailableActions = target.UnavailableActions
 		}
 	}
 	api.SetTarget(target)

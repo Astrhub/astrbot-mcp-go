@@ -33,9 +33,9 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 					return nil, err
 				}
 			}
-			apiPath := "/api/v1/system-config"
-			if cid := engine.ArgString(args, "config_id", ""); cid != "" {
-				apiPath = "/api/v1/config-profiles/" + escapeSegment(cid)
+			apiPath, err := d.configPath("inspect_config", args)
+			if err != nil {
+				return nil, err
 			}
 			data, err := d.Client.DoJSON(ctx, http.MethodGet, apiPath, nil, nil, client.RequestOptions{})
 			if err != nil {
@@ -120,6 +120,9 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 				}
 				apiPath = "/api/v1/plugins/" + escapeSegment(targetID) + "/config"
 			}
+			if err := d.requireAction("search_config", scope); err != nil {
+				return nil, err
+			}
 			raw, err := d.Client.DoJSON(ctx, http.MethodGet, apiPath, nil, nil, client.RequestOptions{})
 			if err != nil {
 				return nil, err
@@ -164,9 +167,9 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 			if len(patches) == 0 {
 				return nil, fmt.Errorf("patches cannot be empty")
 			}
-			apiPath := "/api/v1/system-config"
-			if cid := engine.ArgString(args, "config_id", ""); cid != "" {
-				apiPath = "/api/v1/config-profiles/" + escapeSegment(cid)
+			apiPath, err := d.configPath("patch_config", args)
+			if err != nil {
+				return nil, err
 			}
 			cur, err := d.Client.DoJSON(ctx, http.MethodGet, apiPath, nil, nil, client.RequestOptions{})
 			if err != nil {
@@ -352,6 +355,9 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 			action := engine.ArgString(args, "action", "")
 			name := engine.ArgString(args, "server_name", "")
 			cfg := engine.ArgMap(args, "config")
+			if err := d.requireAction("manage_mcp_server", action); err != nil {
+				return nil, err
+			}
 			switch action {
 			case "create":
 				body := cloneMap(cfg)
@@ -427,6 +433,9 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 			action := engine.ArgString(args, "action", "")
 			id := engine.ArgString(args, "job_id", "")
 			payload := engine.ArgMap(args, "payload")
+			if err := d.requireAction("manage_cron_job", action); err != nil {
+				return nil, err
+			}
 			switch action {
 			case "create":
 				return d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/cron/jobs", nil, payload, client.RequestOptions{})

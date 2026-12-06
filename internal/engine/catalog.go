@@ -56,9 +56,10 @@ func (e *ValidationError) Error() string {
 
 // Catalog stores all searchable domain tools and dispatches validated invocations.
 type Catalog struct {
-	order          []string
-	byKey          map[string]ToolDef
-	InstanceChecks func() map[string]string
+	order              []string
+	byKey              map[string]ToolDef
+	InstanceChecks     func() map[string]string
+	UnavailableActions map[string]map[string]string
 }
 
 // NewCatalog creates an empty domain tool catalog.

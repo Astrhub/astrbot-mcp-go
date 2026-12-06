@@ -4,12 +4,13 @@ import "github.com/Astrhub/astrbot-mcp-go/internal/auth"
 
 // Target binds one instance's credentials, routing and catalog checks to the same connection.
 type Target struct {
-	BaseURL        string
-	Auth           *auth.Manager
-	Quart          bool
-	Version        string
-	ToolChecks     map[string]string
-	CatalogWarning string
+	BaseURL            string
+	Auth               *auth.Manager
+	Quart              bool
+	Version            string
+	ToolChecks         map[string]string
+	UnavailableActions map[string]map[string]string
+	CatalogWarning     string
 }
 
 // Target returns the immutable connection snapshot used for one request and its retry.

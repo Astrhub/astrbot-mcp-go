@@ -224,21 +224,30 @@ func registerPlugins(cat *engine.Catalog, d *Deps) {
 		}, []string{"plugin_id"}),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			id := engine.ArgString(args, "plugin_id", "")
+			failedPath := "/api/v1/plugins/failed/" + escapeSegment(id) + "/reload"
+			failedCheck := d.requireAction("reload_plugin", "failed")
 			if engine.ArgBool(args, "failed", false) {
-				return d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/plugins/failed/"+escapeSegment(id)+"/reload", nil, nil, client.RequestOptions{})
+				if failedCheck != nil {
+					return nil, failedCheck
+				}
+				return d.Client.DoJSON(ctx, http.MethodPost, failedPath, nil, nil, client.RequestOptions{})
 			}
-			res, err := d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/plugins/"+escapeSegment(id)+"/reload", nil, nil, client.RequestOptions{})
+			err := d.requireAction("reload_plugin", "loaded")
 			if err == nil {
-				return res, nil
+				var result any
+				result, err = d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/plugins/"+escapeSegment(id)+"/reload", nil, nil, client.RequestOptions{})
+				if err == nil {
+					return result, nil
+				}
 			}
-			// Auto-fallback to failed-plugin reload endpoint when developing broken plugins.
-			if fallbackRes, ferr := d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/plugins/failed/"+escapeSegment(id)+"/reload", nil, nil, client.RequestOptions{}); ferr == nil {
-				return map[string]any{
-					"reloaded_via": "failed_plugin_endpoint",
-					"result":       fallbackRes,
-				}, nil
+			if failedCheck != nil {
+				return nil, err
 			}
-			return nil, err
+			result, fallbackErr := d.Client.DoJSON(ctx, http.MethodPost, failedPath, nil, nil, client.RequestOptions{})
+			if fallbackErr != nil {
+				return nil, fmt.Errorf("regular reload: %v; failed-plugin reload: %w", err, fallbackErr)
+			}
+			return map[string]any{"reloaded_via": "failed_plugin_endpoint", "result": result}, nil
 		},
 	})
 
@@ -283,11 +292,17 @@ func registerPlugins(cat *engine.Catalog, d *Deps) {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			ignoreVer := engine.ArgBool(args, "ignore_version_check", false)
 			if zipPath := engine.ArgString(args, "zip_path", ""); zipPath != "" {
+				if err := d.requireAction("install_plugin", "upload"); err != nil {
+					return nil, err
+				}
 				return d.Client.UploadFile(ctx, "/api/v1/plugins/install/upload", "file", zipPath, map[string]string{
 					"ignore_version_check": fmt.Sprintf("%t", ignoreVer),
 				})
 			}
 			if dlURL := engine.ArgString(args, "download_url", ""); dlURL != "" {
+				if err := d.requireAction("install_plugin", "url"); err != nil {
+					return nil, err
+				}
 				body := map[string]any{
 					"url":                  dlURL,
 					"download_url":         dlURL,
@@ -303,6 +318,9 @@ func registerPlugins(cat *engine.Catalog, d *Deps) {
 			repo := engine.ArgString(args, "repository", "")
 			if repo == "" {
 				return nil, fmt.Errorf("one of repository, download_url, or zip_path is required")
+			}
+			if err := d.requireAction("install_plugin", "repository"); err != nil {
+				return nil, err
 			}
 			body := map[string]any{
 				"url":                  repo,
@@ -364,9 +382,12 @@ func registerPlugins(cat *engine.Catalog, d *Deps) {
 				"delete_config": engine.ArgBool(args, "delete_config", false),
 				"delete_data":   engine.ArgBool(args, "delete_data", false),
 			}
-			path := "/api/v1/plugins/" + escapeSegment(id)
+			action, path := "loaded", "/api/v1/plugins/"+escapeSegment(id)
 			if engine.ArgBool(args, "failed", false) {
-				path = "/api/v1/plugins/failed/" + escapeSegment(id)
+				action, path = "failed", "/api/v1/plugins/failed/"+escapeSegment(id)
+			}
+			if err := d.requireAction("uninstall_plugin", action); err != nil {
+				return nil, err
 			}
 			return d.Client.DoJSON(ctx, http.MethodDelete, path, nil, body, client.RequestOptions{})
 		},
@@ -441,6 +462,19 @@ func registerPlugins(cat *engine.Catalog, d *Deps) {
 			perm := engine.ArgString(args, "permission", "")
 			if !hasEnabled && perm == "" {
 				return nil, fmt.Errorf("at least one of enabled or permission must be provided")
+			}
+			if perm != "" {
+				if err := d.Gate.Require(capability.ModeFull, "set_tool_state(permission)"); err != nil {
+					return nil, err
+				}
+				if err := d.requireAction("set_tool_state", "permission"); err != nil {
+					return nil, err
+				}
+			}
+			if hasEnabled {
+				if err := d.requireAction("set_tool_state", "enabled"); err != nil {
+					return nil, err
+				}
 			}
 			results := map[string]any{"tool_id": id}
 			if hasEnabled {
