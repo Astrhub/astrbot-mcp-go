@@ -39,7 +39,7 @@ func TestConversationWindowPaginatesOnlyMatches(t *testing.T) {
 	page := value.(map[string]any)
 	p := page["pagination"].(map[string]any)
 	rows := page["conversations"].([]map[string]any)
-	if p["total"] != 2 || p["total_pages"] != 2 || len(rows) != 1 || rows[0]["cid"] != "second" || rows[0]["history_truncated"] != false || len(details) != 1 || details[0] != "/api/v1/conversations/second" {
+	if p["snapshot"] != false || p["total"] != 2 || p["total_pages"] != 2 || len(rows) != 1 || rows[0]["cid"] != "second" || rows[0]["history_truncated"] != false || len(details) != 1 || details[0] != "/api/v1/conversations/second" {
 		t.Fatalf("bad filtered page %v, detail calls %v", page, details)
 	}
 }
@@ -88,7 +88,7 @@ func TestBadConversationBoundsRejectBeforeFetch(t *testing.T) {
 func TestConversationWindowRejectsChangingTotals(t *testing.T) {
 	cat := chatCatalog(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "1" {
-			fmt.Fprint(w, `{"pagination":{"page":1,"total":2,"total_pages":2},"conversations":[{"updated_at":100}]}`)
+			fmt.Fprint(w, `{"pagination":{"page":1,"total":2,"total_pages":2},"conversations":[{"cid":"first","updated_at":100}]}`)
 			return
 		}
 		fmt.Fprint(w, `{"pagination":{"page":2,"total":1,"total_pages":1},"conversations":[]}`)
@@ -96,5 +96,27 @@ func TestConversationWindowRejectsChangingTotals(t *testing.T) {
 	_, err := cat.Call(context.Background(), nil, nil, "list_conversations", map[string]any{"page_size": 1, "updated_since": "1970-01-01T00:00:00Z"})
 	if err == nil || !strings.Contains(err.Error(), "changed during pagination") {
 		t.Fatalf("changed list incorrectly treated as complete: %v", err)
+	}
+}
+
+func TestConversationWindowDoesNotCountShiftedOffsetPages(t *testing.T) {
+	for _, tc := range []struct{ name, secondPage string }{
+		{"duplicate cid", `[{"cid":"first","updated_at":100}]`},
+		{"missing row", `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cat := chatCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+				n := r.URL.Query().Get("page")
+				rows := `[{"cid":"first","updated_at":100}]`
+				if n == "2" {
+					rows = tc.secondPage
+				}
+				fmt.Fprintf(w, `{"pagination":{"page":%s,"total":2,"total_pages":2},"conversations":%s}`, n, rows)
+			})
+			result, err := cat.Call(context.Background(), nil, nil, "list_conversations", map[string]any{"page_size": 1, "updated_since": "1970-01-01T00:00:00Z"})
+			if result != nil || err == nil || !strings.Contains(err.Error(), "retry") {
+				t.Fatalf("unstable scan returned %v, %v", result, err)
+			}
+		})
 	}
 }

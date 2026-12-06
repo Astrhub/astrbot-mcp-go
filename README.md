@@ -159,8 +159,9 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 `list_conversations` 默认只返回会话元数据。用 `platform` 按平台筛选，需要正文时传 `include_history: true`。在不支持服务端省略正文的旧版上，MCP 会在返回前移除 `history`。
 
-`updated_since`（含）和 `updated_before`（不含）接受带时区的 RFC3339 时间。使用时间窗时，MCP 扫描候选页后按匹配结果分页，`pagination.total` 是整个时间窗的匹配数。
-旧版实例会连同元数据一起发送正文，大会话可调小 `page_size` 以减少单次读取量。扫描期间如果上游报告的总数或页数发生变化，MCP 会提示重试，不会返回不完整的统计。
+`updated_since`（含）和 `updated_before`（不含）接受带时区的 RFC3339 时间。MCP 先扫描候选会话再对匹配项分页；`pagination.total` 是本次扫描的匹配数。上游不提供跨页快照，时间窗结果标记 `pagination.snapshot: false`。
+
+扫描时遇到重复 `cid`、上游总数或页数变化，或读完的唯一 ID 数与上游总数不符，MCP 都会报错并提示重试。若扫描期间发生了无法从分页结果识别的等量替换或更新时间变化，结果仍可能来自不同时间点。旧版列表会同时发送正文，大会话可调小 `page_size`。
 
 `get_conversation(cid)` 按精确 ID 读取跨平台会话，默认返回最近 20 条消息、最多 16,000 个字符。它和启用正文的列表都支持 `max_messages`、`max_chars`，传 `0` 取消对应限制。触及字符上限时，只返回文本尾部 `history_preview`，不会把截断片段当作完整 JSON `history`；`history_truncated` 表示发生了截断。
 
