@@ -142,7 +142,7 @@ func (d *Deps) listConversations(ctx context.Context, args map[string]any) (any,
 	}
 	var matched int
 	selected := make([]map[string]any, 0, size)
-	err = d.walkConversations(ctx, q, func(row map[string]any) (bool, error) {
+	err = d.walkConversations(ctx, q, min(size, 20), func(row map[string]any) (bool, error) {
 		seconds, ok := row["updated_at"].(float64)
 		if !ok {
 			return false, fmt.Errorf("missing Unix updated_at on conversation")
@@ -196,8 +196,9 @@ func (d *Deps) conversationPage(ctx context.Context, q map[string]string) (map[s
 }
 
 // walkConversations scans metadata pages in upstream order, including on versions sorted only by creation time.
-func (d *Deps) walkConversations(ctx context.Context, q map[string]string, visit func(map[string]any) (bool, error)) error {
-	q["include_history"], q["page_size"] = "false", "20"
+func (d *Deps) walkConversations(ctx context.Context, q map[string]string, size int, visit func(map[string]any) (bool, error)) error {
+	q["include_history"], q["page_size"] = "false", strconv.Itoa(size)
+	var candidateTotal float64
 	for n, last := 1, 1; n <= last; n++ {
 		q["page"] = strconv.Itoa(n)
 		page, rows, err := d.conversationPage(ctx, q)
@@ -207,11 +208,14 @@ func (d *Deps) walkConversations(ctx context.Context, q map[string]string, visit
 		pagination, _ := page["pagination"].(map[string]any)
 		current, _ := pagination["page"].(float64)
 		pages, ok := pagination["total_pages"].(float64)
-		if !ok || current != float64(n) || pages < 0 {
+		total, hasTotal := pagination["total"].(float64)
+		if !ok || !hasTotal || current != float64(n) || pages < 1 || total < 0 || len(rows) > size {
 			return fmt.Errorf("invalid pagination on conversation page %d", n)
 		}
-		if n == 1 || int(pages) < last {
-			last = int(pages)
+		if n == 1 {
+			last, candidateTotal = int(pages), total
+		} else if pages != float64(last) || total != candidateTotal {
+			return fmt.Errorf("conversation list changed during pagination; retry the query")
 		}
 		for _, row := range rows {
 			stop, err := visit(row)
@@ -230,7 +234,7 @@ func (d *Deps) getConversation(ctx context.Context, args map[string]any) (any, e
 		return nil, err
 	}
 	var found map[string]any
-	err = d.walkConversations(ctx, map[string]string{"search": cid}, func(row map[string]any) (bool, error) {
+	err = d.walkConversations(ctx, map[string]string{"search": cid}, 1, func(row map[string]any) (bool, error) {
 		if row["cid"] != cid {
 			return false, nil
 		}

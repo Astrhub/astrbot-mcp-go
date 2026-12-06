@@ -21,17 +21,16 @@ func TestConversationWindowPaginatesOnlyMatches(t *testing.T) {
 			return
 		}
 		q := r.URL.Query()
-		if q.Get("platforms") != "p" || q.Get("include_history") != "false" {
+		if q.Get("platforms") != "p" || q.Get("include_history") != "false" || q.Get("page_size") != "1" {
 			t.Errorf("unexpected metadata query: %v", q)
 		}
-		switch q.Get("page") {
-		case "1":
-			fmt.Fprint(w, `{"pagination":{"page":1,"total_pages":2},"conversations":[{"cid":"first","updated_at":100},{"cid":"outside","updated_at":120}]}`)
-		case "2":
-			fmt.Fprint(w, `{"pagination":{"page":2,"total_pages":2},"conversations":[{"cid":"old","updated_at":99},{"cid":"second","updated_at":110,"user_id":"owner"}]}`)
-		default:
+		rows := map[string]string{"1": `{"cid":"first","updated_at":100}`, "2": `{"cid":"outside","updated_at":120}`, "3": `{"cid":"old","updated_at":99}`, "4": `{"cid":"second","updated_at":110,"user_id":"owner"}`}
+		n := q.Get("page")
+		if rows[n] == "" {
 			t.Error("scanned beyond last page")
+			return
 		}
+		fmt.Fprintf(w, `{"pagination":{"page":%s,"total":4,"total_pages":4},"conversations":[%s]}`, n, rows[n])
 	})
 	value, err := cat.Call(context.Background(), nil, nil, "list_conversations", map[string]any{"platform": "p", "page": 2, "page_size": 1, "updated_since": "1970-01-01T01:01:40+01:00", "updated_before": "1970-01-01T00:02:00Z", "include_history": true, "max_messages": 1})
 	if err != nil {
@@ -50,7 +49,11 @@ func TestGetConversationExactIdentityAndUnicodeLimits(t *testing.T) {
 		if r.URL.Query().Get("search") != "wanted" {
 			t.Error("expected metadata lookup by cid")
 		}
-		fmt.Fprint(w, `{"pagination":{"page":1,"total_pages":1},"conversations":[{"cid":"other","title":"wanted"},{"cid":"wanted","history":"[{\"content\":\"discard\"},{\"content\":\"甲乙丙丁\",\"n\":9007199254740993}]"}]}`)
+		if r.URL.Query().Get("page") == "1" {
+			fmt.Fprint(w, `{"pagination":{"page":1,"total":2,"total_pages":2},"conversations":[{"cid":"other","title":"wanted"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"pagination":{"page":2,"total":2,"total_pages":2},"conversations":[{"cid":"wanted","history":"[{\"content\":\"discard\"},{\"content\":\"甲乙丙丁\",\"n\":9007199254740993}]"}]}`)
 	})
 	invoke := func(chars int) map[string]any {
 		t.Helper()
@@ -79,5 +82,19 @@ func TestBadConversationBoundsRejectBeforeFetch(t *testing.T) {
 		if _, err := cat.Call(context.Background(), nil, nil, "list_conversations", args); err == nil {
 			t.Fatal("invalid window or limit accepted")
 		}
+	}
+}
+
+func TestConversationWindowRejectsChangingTotals(t *testing.T) {
+	cat := chatCatalog(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "1" {
+			fmt.Fprint(w, `{"pagination":{"page":1,"total":2,"total_pages":2},"conversations":[{"updated_at":100}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"pagination":{"page":2,"total":1,"total_pages":1},"conversations":[]}`)
+	})
+	_, err := cat.Call(context.Background(), nil, nil, "list_conversations", map[string]any{"page_size": 1, "updated_since": "1970-01-01T00:00:00Z"})
+	if err == nil || !strings.Contains(err.Error(), "changed during pagination") {
+		t.Fatalf("changed list incorrectly treated as complete: %v", err)
 	}
 }
