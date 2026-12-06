@@ -24,7 +24,7 @@ type Deps struct {
 	Client       *client.Client
 	Output       ProcessOutput
 	OutputSource string
-	FileLogs     func(context.Context, logs.FileQuery) (logs.FileResult, error)
+	FileLogs     logs.FileSearch
 	OpenAPI      *openapi.Store
 }
 

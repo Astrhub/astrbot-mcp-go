@@ -83,3 +83,30 @@ func TestFileLogByteBudgetKeepsCountsAndUTF8(t *testing.T) {
 		t.Fatalf("cancelled scan returned %v", err)
 	}
 }
+
+func TestFileSearchRejectsOverBudgetSetsBeforeReadingLogs(t *testing.T) {
+	for _, kind := range []string{"files", "bytes"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFixture(t, dir, "cmd_config.json", `{"log_file_enable":true,"log_file_path":"bot.log"}`)
+			writeFixture(t, dir, "bot.log", "not a log header\n")
+			if kind == "files" {
+				for i := 0; i < 16; i++ {
+					writeFixture(t, dir, fmt.Sprintf("bot.2026-01-01_00-00-00_%06d.log", i), "")
+				}
+			} else {
+				archive := "bot.2026-01-01_00-00-00_000000.log"
+				writeFixture(t, dir, archive, "")
+				for _, name := range []string{archive, "bot.log"} {
+					if err := os.Truncate(filepath.Join(dir, name), (64<<20)+1); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			_, err := (FileSource{DataDir: dir}).Search(t.Context(), FileQuery{Options: Options{Limit: 1}})
+			if err == nil || !strings.Contains(err.Error(), "scan limit") {
+				t.Fatalf("expected %s limit before reading log contents, got %v", kind, err)
+			}
+		})
+	}
+}

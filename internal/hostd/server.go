@@ -363,9 +363,14 @@ func (s *Server) handleFileLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid file log query")
 		return
 	}
-	result, err := s.sup.LogFiles().Search(r.Context(), query)
+	read := s.sup.FileLogReader()
+	result, err := read(r.Context(), query)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		if errors.Is(err, supervisor.ErrFileScanBusy) {
+			status = http.StatusTooManyRequests
+		}
+		writeJSONError(w, status, err.Error())
 		return
 	}
 	writeJSONOK(w, result)

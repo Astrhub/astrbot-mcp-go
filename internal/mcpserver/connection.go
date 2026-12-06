@@ -29,7 +29,7 @@ func (r *Runtime) bindConnection(api *client.Client, mode ConnectionMode, host *
 	c.docs = openapi.NewStore(api, cfg.OpenAPIDocURL, cfg.CacheDir, time.Duration(cfg.OpenAPICacheTTL)*time.Second)
 	c.catalog.InstanceChecks = func() map[string]string { return api.Target().ToolChecks }
 	source := ""
-	var fileLogs func(context.Context, logs.FileQuery) (logs.FileResult, error)
+	var fileLogs logs.FileSearch
 	switch mode {
 	case ConnHosted:
 		source, c.output = "hosted_process_output", host.Output
@@ -39,7 +39,7 @@ func (r *Runtime) bindConnection(api *client.Client, mode ConnectionMode, host *
 		var started *time.Time
 		if mode == ConnManaged {
 			started = r.Supervisor.Status().StartedAt
-			fileLogs = r.Supervisor.LogFiles().Search
+			fileLogs = r.Supervisor.FileLogReader()
 		}
 		c.output = func(_ context.Context, n int, _ string) (hostd.OutputResponse, error) {
 			status, lines, err := r.Supervisor.ReadOutput(started, n)

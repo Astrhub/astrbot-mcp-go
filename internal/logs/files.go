@@ -22,6 +22,9 @@ import (
 // FileSource identifies the AstrBot data directory and clock of a supervised child.
 type FileSource struct{ DataDir, Zone string }
 
+// FileSearch runs a retained-file query against one bound instance.
+type FileSearch func(context.Context, FileQuery) (FileResult, error)
+
 type FileQuery struct {
 	Since   *time.Time `json:"since,omitempty"`
 	Before  *time.Time `json:"before,omitempty"`
@@ -42,8 +45,11 @@ type FileResult struct {
 }
 
 const (
-	fileOutputBytes = 1 << 20
-	maxRecordBytes  = 8 << 20
+	fileOutputBytes        = 1 << 20
+	maxRecordBytes         = 8 << 20
+	maxScanFiles           = 16
+	maxScanBytes     int64 = 128 << 20
+	maxLogDirEntries       = 4096
 )
 
 // System log files use the process's local wall clock and abbreviated severity names.
@@ -88,7 +94,7 @@ func (s FileSource) Search(ctx context.Context, q FileQuery) (FileResult, error)
 	}
 	defer dir.Close()
 	base := filepath.Base(path)
-	names, err := logFiles(dir, base)
+	names, err := logFiles(ctx, dir, base)
 	if err != nil {
 		return res, err
 	}
@@ -104,14 +110,22 @@ func (s FileSource) Search(ctx context.Context, q FileQuery) (FileResult, error)
 			file.file.Close()
 		}
 	}()
+	var scanBytes int64
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
 		f, info, err := openRegular(dir, name)
 		if err != nil {
 			return res, err
 		}
 		files = append(files, snapshot{name, f, info.Size()})
+		if info.Size() > maxScanBytes-scanBytes {
+			return res, fmt.Errorf("retained log files exceed the scan limit of %d MiB; no log contents were read", maxScanBytes>>20)
+		}
+		scanBytes += info.Size()
 	}
-	current, err := logFiles(dir, base)
+	current, err := logFiles(ctx, dir, base)
 	if err != nil {
 		return res, err
 	}
@@ -205,8 +219,33 @@ func openRegular(dir *os.Root, name string) (*os.File, fs.FileInfo, error) {
 	return f, opened, nil
 }
 
-func logFiles(dir *os.Root, base string) ([]string, error) {
-	entries, err := fs.ReadDir(dir.FS(), ".")
+func readLogDirectory(ctx context.Context, dir *os.Root) ([]fs.DirEntry, error) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var entries []fs.DirEntry
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		batch, err := f.ReadDir(128)
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		if len(entries)+len(batch) > maxLogDirEntries {
+			return nil, fmt.Errorf("log directory exceeds the scan limit of %d directory entries; no log contents were read", maxLogDirEntries)
+		}
+		entries = append(entries, batch...)
+		if err == io.EOF {
+			return entries, nil
+		}
+	}
+}
+
+func logFiles(ctx context.Context, dir *os.Root, base string) ([]string, error) {
+	entries, err := readLogDirectory(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -250,6 +289,9 @@ func logFiles(dir *os.Root, base string) ([]string, error) {
 	}
 	if active {
 		files = append(files, base)
+	}
+	if len(files) > maxScanFiles {
+		return nil, fmt.Errorf("%d retained log files exceed the scan limit of %d files; no log contents were read", len(files), maxScanFiles)
 	}
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no retained AstrBot log files for %s", base)

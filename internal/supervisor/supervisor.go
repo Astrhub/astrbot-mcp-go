@@ -143,6 +143,7 @@ type Supervisor struct {
 
 	mu       sync.Mutex
 	logFiles logs.FileSource
+	fileScan sync.Mutex
 	cmd      *exec.Cmd
 	handle   *procHandle
 	doneCh   chan struct{}
@@ -422,11 +423,21 @@ func (s *Supervisor) Status() Status {
 	return s.status
 }
 
-// LogFiles returns the file source captured from the child's working directory and environment.
-func (s *Supervisor) LogFiles() logs.FileSource {
+// ErrFileScanBusy means the same supervisor already owns a running file search.
+var ErrFileScanBusy = errors.New("a file log scan is already running for this instance; retry after it finishes")
+
+// FileLogReader pins the current child's files and shares one scan slot across connections and restarts.
+func (s *Supervisor) FileLogReader() logs.FileSearch {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.logFiles
+	files := s.logFiles
+	s.mu.Unlock()
+	return func(ctx context.Context, query logs.FileQuery) (logs.FileResult, error) {
+		if !s.fileScan.TryLock() {
+			return logs.FileResult{}, ErrFileScanBusy
+		}
+		defer s.fileScan.Unlock()
+		return files.Search(ctx, query)
+	}
 }
 
 func processLogSource(workDir string, env map[string]string) (logs.FileSource, error) {
