@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -130,17 +131,46 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 			t.Fatalf("unexpected search envelope with include_openapi=%t", include)
 		}
 	}
-	all := mustCallTool(t, cs, "search_tools", map[string]any{"top_k": 1000, "include_schema": false})
-	if all.IsError {
-		t.Fatalf("full catalog search failed: %s", firstText(all))
-	}
-	var catalog struct {
-		Total   int `json:"total_tools"`
-		Results []map[string]any
-	}
 	wantCount := len(rt.current().catalog.All())
-	if err := json.Unmarshal([]byte(firstText(all)), &catalog); err != nil || wantCount == 0 || catalog.Total != wantCount || len(catalog.Results) != wantCount {
-		t.Fatalf("catalog has %d results, reports %d, registered %d, err=%v", len(catalog.Results), catalog.Total, wantCount, err)
+	for _, tc := range []struct {
+		args       map[string]any
+		wantSchema bool
+	}{
+		{map[string]any{}, false},
+		{map[string]any{"top_k": 1000}, false},
+		{map[string]any{"query": "plugin", "top_k": 10}, true},
+		{map[string]any{"query": "plugin", "top_k": 11}, false},
+		{map[string]any{"query": "plugin", "top_k": 50}, false},
+		{map[string]any{"query": "plugin", "top_k": 50, "only_available": true}, false},
+		{map[string]any{"query": "list_plugins"}, true},
+		{map[string]any{"top_k": 1000, "include_schema": true}, true},
+		{map[string]any{"query": "list_plugins", "include_schema": false}, false},
+	} {
+		found := mustCallTool(t, cs, "search_tools", tc.args)
+		var page map[string]any
+		if err := json.Unmarshal([]byte(firstText(found)), &page); err != nil || found.IsError {
+			t.Fatalf("search %v failed: %s (%v)", tc.args, firstText(found), err)
+		}
+		if !reflect.DeepEqual(page, found.StructuredContent) {
+			t.Fatalf("text and structuredContent differ for %v", tc.args)
+		}
+		results, _ := page["results"].([]any)
+		if len(results) == 0 {
+			t.Fatalf("no results for %v", tc.args)
+		}
+		if tc.args["top_k"] == 1000 && (page["total_tools"] != float64(wantCount) || len(results) != wantCount) {
+			t.Fatalf("catalog has %d results, reports %v, registered %d", len(results), page["total_tools"], wantCount)
+		}
+		for _, result := range results {
+			hit := result.(map[string]any)
+			if hit["name"] == nil || hit["category"] == nil || hit["summary"] == nil || hit["available_in_current_mode"] == nil {
+				t.Fatalf("incomplete catalog entry: %v", hit)
+			}
+			schema, present := hit["input_schema"]
+			if present != tc.wantSchema || (present && schema == nil) {
+				t.Fatalf("unexpected schema visibility for %v with %v", hit["name"], tc.args)
+			}
+		}
 	}
 
 	// 3. Audit mode allows list_plugins & search_openapi, rejects reload_plugin.

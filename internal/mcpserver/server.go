@@ -123,7 +123,7 @@ func (r *Runtime) buildInstructions() string {
 	b.WriteString("AstrBot MCP (Go) operates AstrBot directly through native FastAPI /api/v1 without any companion plugin.\n")
 	b.WriteString("1. Default capability mode is read-only 'audit' unless configured otherwise. Use set_capability_mode(mode='dev'|'full'|'audit') to hot-switch at runtime unless locked by ASTRBOT_MAX_CAPABILITY_MODE.\n")
 	b.WriteString("2. Managed AstrBot is not auto-started unless configured. Call start_astrbot (for local managed process with passwordless desktop-session JWT) or connect_astrbot (for existing local/remote AstrBot with username/password, TOTP, JWT, or API Key).\n")
-	b.WriteString("3. Use search_tools to discover domain tools across observability, plugins, chat, ops, and openapi, then invoke them with call_tool.\n")
+	b.WriteString("3. Use search_tools to discover domain tools across observability, plugins, chat, ops, and openapi, then invoke them with call_tool. To see parameters, search by tool name with top_k=1 or set include_schema=true.\n")
 	b.WriteString("4. Official AstrBot OpenAPI v1 documentation is searchable even before connecting to an instance via call_tool(name='search_openapi') and call_tool(name='get_openapi_endpoint').")
 	return b.String()
 }
@@ -267,10 +267,10 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			"query":           map[string]any{"type": "string", "description": "Search keyword in English or Chinese (e.g. 'reload plugin', '重载插件', 'trace', '日志', 'openapi')."},
 			"category":        map[string]any{"type": "string", "enum": []string{"observability", "plugins", "chat", "ops", "openapi"}, "description": "Optional category filter."},
 			"only_available":  map[string]any{"type": "boolean", "description": "Only return tools permitted in this mode and not known to be incompatible with this instance (default false)."},
-			"include_schema":  map[string]any{"type": "boolean", "description": "Include exact input_schema for matched tools (default true)."},
+			"include_schema":  map[string]any{"type": "boolean", "description": fmt.Sprintf("Include input_schema for each match. Defaults to true only for nonempty queries with top_k <= %d.", engine.DefaultTopK)},
 			"list_categories": map[string]any{"type": "boolean", "description": "Include per-category summary counts."},
 			"include_openapi": map[string]any{"type": "boolean", "description": "Also search matching AstrBot OpenAPI v1 endpoints for query."},
-			"top_k":           map[string]any{"type": "integer", "description": "Maximum results (default 10). Use total_tools to browse the complete catalog."},
+			"top_k":           map[string]any{"type": "integer", "description": fmt.Sprintf("Maximum results (default %d). Larger requests omit input_schema by default. Use total_tools to browse the complete catalog.", engine.DefaultTopK)},
 		}, nil),
 		OutputSchema: engine.ObjectSchema(map[string]any{
 			"results":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
@@ -285,14 +285,16 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			return errorResult(err), nil
 		}
 		query := engine.ArgString(args, "query", "")
+		topK := engine.ArgInt(args, "top_k", engine.DefaultTopK)
+		includeSchema := engine.ArgBool(args, "include_schema", query != "" && topK <= engine.DefaultTopK)
 		c := r.current()
 		res := c.catalog.Search(
 			query,
 			engine.ArgString(args, "category", ""),
 			r.Gate,
 			engine.ArgBool(args, "only_available", false),
-			engine.ArgInt(args, "top_k", 10),
-			engine.ArgBool(args, "include_schema", true),
+			topK,
+			includeSchema,
 			engine.ArgBool(args, "list_categories", false),
 		)
 		out := struct {
