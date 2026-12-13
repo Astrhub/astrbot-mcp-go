@@ -55,30 +55,43 @@ func TestGetConversationExactIdentityAndUnicodeLimits(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"pagination":{"page":2,"total":2,"total_pages":2},"conversations":[{"cid":"wanted","history":"[{\"content\":\"discard\"},{\"content\":\"甲乙丙丁\",\"n\":9007199254740993}]"}]}`)
 	})
-	invoke := func(chars int) map[string]any {
+	invoke := func(chars, messages int) map[string]any {
 		t.Helper()
-		v, err := cat.Call(context.Background(), nil, nil, "get_conversation", map[string]any{"cid": "wanted", "max_messages": 1, "max_chars": chars})
+		v, err := cat.Call(context.Background(), nil, nil, "get_conversation", map[string]any{"cid": "wanted", "max_messages": messages, "max_chars": chars})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return v.(map[string]any)
 	}
-	row := invoke(0)
+	row := invoke(0, 1)
 	text := row["history"].(string)
 	if row["cid"] != "wanted" || row["history_truncated"] != true || !json.Valid([]byte(text)) || strings.Contains(text, "discard") || !strings.Contains(text, "9007199254740993") {
 		t.Fatal("incorrect message selection or numeric precision")
 	}
-	runes := []rune(text)
-	n := len(runes) - strings.Index(text, "甲") - 1
-	cut := invoke(n)
-	if cut["history"] != nil || cut["history_preview"] != string(runes[len(runes)-n:]) || cut["history_total_messages"] != 2 {
-		t.Fatalf("wrong Unicode suffix: %v", cut)
+	n := len([]rune(text))
+	if exact := invoke(n, 1); exact["history"] != text {
+		t.Fatalf("message at the Unicode limit was lost: %v", exact)
+	}
+	cut := invoke(n-1, 0)
+	if cut["history"] != "[]" || cut["history_truncated"] != true || cut["history_total_messages"] != 2 || cut["history_next_max_chars"] != n {
+		t.Fatalf("expected an empty array for an oversized message: %v", cut)
+	}
+}
+
+func TestHistoryCharLimitKeepsCompleteRecentMessages(t *testing.T) {
+	const recent = `[{"content":"你好","role":"assistant"},{"content":"a,b","role":"tool"}]`
+	row := map[string]any{"history": `[{"content":"old"},` + recent[1:]}
+	if err := (historyLimits{chars: len([]rune(recent))}).apply(row); err != nil {
+		t.Fatal(err)
+	}
+	if row["history"] != recent || row["history_truncated"] != true || row["history_total_messages"] != 3 || row["history_preview"] != nil {
+		t.Fatalf("wrong message suffix: %v", row)
 	}
 }
 
 func TestBadConversationBoundsRejectBeforeFetch(t *testing.T) {
 	cat := chatCatalog(t, func(http.ResponseWriter, *http.Request) { t.Error("invalid arguments reached the instance") })
-	for _, args := range []map[string]any{{"updated_since": "today"}, {"updated_since": "2026-01-02T00:00:00Z", "updated_before": "2026-01-01T00:00:00Z"}, {"max_chars": -1}, {"max_messages": 2}} {
+	for _, args := range []map[string]any{{"updated_since": "today"}, {"updated_since": "2026-01-02T00:00:00Z", "updated_before": "2026-01-01T00:00:00Z"}, {"max_chars": -1}, {"max_chars": 1, "include_history": true}, {"max_messages": 2}} {
 		if _, err := cat.Call(context.Background(), nil, nil, "list_conversations", args); err == nil {
 			t.Fatal("invalid window or limit accepted")
 		}
