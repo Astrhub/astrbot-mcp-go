@@ -34,6 +34,7 @@ func RegisterAll(cat *engine.Catalog, d *Deps) {
 	registerPlugins(cat, d)
 	registerChat(cat, d)
 	registerOps(cat, d)
+	registerKnowledgeBases(cat, d)
 	registerOpenAPI(cat, d)
 }
 
