@@ -10,7 +10,7 @@
   - **Hosted 常驻模式**：通过 `start_astrbot(persist=true)` 或 `astrbot-mcp host start` 启动独立 host daemon，AstrBot 生命周期不随 MCP 会话结束；支持按 `host_id`、`host_name` 或目录重新接管，控制 token 仅保存在权限为 `0600` 的注册表中，进程停止后仍可读取环形输出并重启。
   - **Attach 接入模式**：通过 `connect_astrbot` 连接本地或远端 AstrBot，支持账号密码登录（含 RFC 6238 TOTP 自动验证码）、预置 JWT 以及 API Key 降级，并在 401 时做单飞刷新以避开登录限流。
 - **默认只读 + 档位热变更**：初始默认 `audit`（只读审计），`ASTRBOT_CAPABILITY_MODE` 仅决定启动默认档位，不影响运行期通过 `set_capability_mode` 在 `audit` / `dev` / `full` 之间热切换；仅当显式配置 `ASTRBOT_MAX_CAPABILITY_MODE` 时施加不可突破的硬上限。
-- **极简顶层 + 中英文搜索引擎**：顶层仅暴露 8 个核心工具，降低上下文 Token 占用；40+ 项插件、日志、Trace、对话测试、运维审计工具通过 `search_tools` / `call_tool` 按需发现调用（支持 `ASTRBOT_TOOL_EXPOSURE=all` 平铺模式）。
+- **极简顶层 + 中英文搜索引擎**：顶层仅暴露 8 个核心工具，降低上下文 Token 占用；数十项插件、日志、Trace、对话测试、运维审计工具通过 `search_tools` / `call_tool` 按需发现调用（支持 `ASTRBOT_TOOL_EXPOSURE=all` 平铺模式）。
 - **OpenAPI 查询**：连接后默认查询实例规范；还没有连接时使用官方文档。指定 `source: "official"` 可查阅官网快照，它不参与实例兼容性判断。
 - **双层 `.astrbot-mcp/` 目录约定**：同时支持全局 `~/.astrbot-mcp/`（多插件仓库共用本体与缓存）和项目/AstrBot 根目录便携 `.astrbot-mcp/`（本体与配置同目录、凭据分离并自带 `.gitignore`）。
 
@@ -42,7 +42,7 @@ Windows PowerShell：
 go install github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp@latest
 ```
 
-要固定版本，可将 `@latest` 换成 `@v1.1.0`。用 `go env GOBIN` 查看安装目录；如果输出为空，程序会安装到 `go env GOPATH` 返回的第一个目录下的 `bin` 子目录，通常是 `~/go/bin`。可在 [pkg.go.dev](https://pkg.go.dev/github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp) 查阅模块文档和版本。
+要固定版本，可将 `@latest` 换成 `@v1.2.5`。用 `go env GOBIN` 查看安装目录；如果输出为空，程序会安装到 `go env GOPATH` 返回的第一个目录下的 `bin` 子目录，通常是 `~/go/bin`。可在 [pkg.go.dev](https://pkg.go.dev/github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp) 查阅模块文档和版本。
 
 `go install` 默认不注入发布标签，因此 `astrbot-mcp version` 显示 `v0.1.0-dev`。运行 `go version -m <可执行文件路径>`，查看 `mod` 行即可确认实际安装的模块版本。
 
@@ -71,7 +71,6 @@ codex mcp add astrbot -- "$HOME/.local/bin/astrbot-mcp"
 
 # Antigravity CLI
 agy mcp add astrbot "$HOME/.local/bin/astrbot-mcp"
-
 ```
 
 Windows 将命令末尾的可执行文件路径替换为 `$HOME\.local\bin\astrbot-mcp.exe`。注册后重新打开客户端会话即可使用。
@@ -177,11 +176,7 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 扫描时遇到重复 `cid`、上游总数或页数变化，或读完的唯一 ID 数与上游总数不符，MCP 都会报错并提示重试。若扫描期间发生了无法从分页结果识别的等量替换或更新时间变化，结果仍可能来自不同时间点。旧版列表会同时发送正文，大会话可调小 `page_size`。
 
-`get_conversation(cid)` 按精确 ID 读取跨平台会话，默认返回最近 20 条消息、最多 16,000 个字符。它和启用正文的列表都支持 `max_messages`、`max_chars`，传 `0` 取消对应限制。启用字符限制时，`max_chars` 至少为 2，以便容纳空数组。
-
-超出字符上限时，MCP 从最新一条开始保留能放下的连续完整消息，按原顺序返回。如果连最新一条都放不下，`history` 就返回 `[]`。把 `max_chars` 调到 `history_next_max_chars`，可以多读一条完整消息。
-
-从 v1.1.0 升级的客户端请改为解析 `history` 中的 JSON 数组字符串，并用 `history_truncated` 判断是否截断。超过字符上限时，响应不再包含 `history_preview`。
+`get_conversation(cid)` 按精确 ID 读取跨平台会话，默认返回最近 20 条消息、最多 16,000 个字符。`max_messages` 和 `max_chars` 传 `0` 可取消限制。`max_chars` 至少为 2，超限时保留最新的连续完整消息并按原顺序返回 JSON 数组。若最新消息放不下，返回 `[]`，并用 `history_next_max_chars` 告知下一条完整消息所需的上限。客户端应解析 `history`，用 `history_truncated` 判断是否截断，响应不再包含 `history_preview`。
 
 `get_session_overrides` 需要精确的 `umo`。省略 `profile_id` 会读取会话当前生效的配置；传空字符串可预览路由决定的配置，传具体 ID 可预览指定配置。返回的配置会脱敏。
 
@@ -193,7 +188,7 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 一次工具调用始终使用同一连接的目录、凭据与数据源。切换实例只影响后续调用，不会把已开始的查询或配置写回转到新实例。
 
-`list_knowledge_bases` 列出知识库 ID 和名称。用 `kb_id` 调用 `list_knowledge_base_documents` 查看文档，再把 `kb_id` 和 `doc_id` 传给 `list_knowledge_base_chunks` 查看分块。三个列表都支持 `page` 和 `page_size`。
+`list_knowledge_bases` 列出知识库 ID 和名称。用 `kb_id` 调用 `list_knowledge_base_documents` 查看文档，再把 `kb_id` 和 `doc_id` 传给 `list_knowledge_base_chunks` 查看分块。三个列表都支持 `page` 和 `page_size`，单页最多返回 100 项。
 
 `retrieve_knowledge_base` 需要 `dev` 或 `full` 档。`kb_id` 用于请求路径，`kb_names` 指定实际检索的知识库名称列表，不能为空。用 `query` 指定检索内容，`top_k` 默认是 5。`delete_knowledge_base_document` 会删除指定文档和分块，`delete_knowledge_base` 会删除整个知识库，两者都需要 `full` 档。
 
