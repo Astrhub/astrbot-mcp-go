@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,5 +109,19 @@ func TestKnowledgeBaseContractsRequireSupportedQueries(t *testing.T) {
 	checks, _ = FastAPIChecks(ops, false)
 	if checks["list_knowledge_base_chunks"] == "" {
 		t.Fatal("chunk listing remained available without its endpoint")
+	}
+}
+
+func TestKnowledgeBaseResponsesAreRedacted(t *testing.T) {
+	cat := knowledgeCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"ok","data":{"items":[{"api_key":"secret-value","content":"Bearer sk-1234567890abcdefghijklmnop"}]}}`)
+	})
+	value, err := cat.Call(t.Context(), nil, nil, "list_knowledge_base_chunks", map[string]any{"kb_id": "k", "doc_id": "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := fmt.Sprint(value)
+	if strings.Contains(text, "secret-value") || strings.Contains(text, "sk-1234567890") || !strings.Contains(text, "REDACTED") {
+		t.Fatalf("knowledge response was not redacted: %s", text)
 	}
 }

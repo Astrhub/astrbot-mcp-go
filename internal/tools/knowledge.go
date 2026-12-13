@@ -11,6 +11,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
+	"github.com/Astrhub/astrbot-mcp-go/internal/redact"
 )
 
 const knowledgeBasesPath = "/api/v1/knowledge-bases"
@@ -42,7 +43,11 @@ func registerKnowledgeBases(cat *engine.Catalog, d *Deps) {
 		RequiresBackend: true,
 		InputSchema:     engine.ObjectSchema(page, nil),
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return d.Client.DoJSON(ctx, http.MethodGet, knowledgeBasesPath, knowledgePage(args, 20), nil, client.RequestOptions{})
+			data, err := d.Client.DoJSON(ctx, http.MethodGet, knowledgeBasesPath, knowledgePage(args, 20), nil, client.RequestOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return redact.Data(data), nil
 		},
 	})
 
@@ -62,7 +67,11 @@ func registerKnowledgeBases(cat *engine.Catalog, d *Deps) {
 			if search := engine.ArgString(args, "search", ""); search != "" {
 				query["search"] = search
 			}
-			return d.Client.DoJSON(ctx, http.MethodGet, knowledgeBasePath(args)+"/documents", query, nil, client.RequestOptions{})
+			data, err := d.Client.DoJSON(ctx, http.MethodGet, knowledgeBasePath(args)+"/documents", query, nil, client.RequestOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return redact.Data(data), nil
 		},
 	})
 
@@ -80,7 +89,11 @@ func registerKnowledgeBases(cat *engine.Catalog, d *Deps) {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			query := knowledgePage(args, 100)
 			query["doc_id"] = engine.ArgString(args, "doc_id", "")
-			return d.Client.DoJSON(ctx, http.MethodGet, knowledgeBasePath(args)+"/chunks", query, nil, client.RequestOptions{})
+			data, err := d.Client.DoJSON(ctx, http.MethodGet, knowledgeBasePath(args)+"/chunks", query, nil, client.RequestOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return redact.Data(data), nil
 		},
 	})
 
@@ -163,5 +176,9 @@ func (d *Deps) retrieveKnowledgeBase(ctx context.Context, args map[string]any, s
 		return validation("top_k must be positive")
 	}
 	body := map[string]any{"kb_names": names, "query": strings.TrimSpace(args["query"].(string)), "top_k": topK}
-	return d.Client.DoJSON(ctx, http.MethodPost, knowledgeBasePath(args)+"/retrieve", nil, body, client.RequestOptions{})
+	data, err := d.Client.DoJSON(ctx, http.MethodPost, knowledgeBasePath(args)+"/retrieve", nil, body, client.RequestOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return redact.Data(data), nil
 }
