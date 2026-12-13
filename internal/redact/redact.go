@@ -31,6 +31,7 @@ var (
 		"api_key_id":                true,
 		"key_prefix":                true,
 		"key_id":                    true,
+		"__template_key":            true,
 	}
 
 	sensitiveKeyTokens = []string{
