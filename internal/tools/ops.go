@@ -494,6 +494,51 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 		},
 	})
 
+	personaID := map[string]any{"type": "string", "description": "Exact persona ID from list_personas."}
+	cat.Register(engine.ToolDef{
+		Name:            "get_persona",
+		Category:        "ops",
+		Summary:         "Read a persona by ID, including its prompt, dialogs, tools and skills (读取人格详情).",
+		MinMode:         capability.ModeAudit,
+		Risk:            engine.RiskRead,
+		RequiresBackend: true,
+		InputSchema:     engine.ObjectSchema(map[string]any{"persona_id": personaID}, []string{"persona_id"}),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			query := map[string]string{"persona_id": args["persona_id"].(string)}
+			return d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/personas/by-id", query, nil, client.RequestOptions{})
+		},
+	})
+
+	selection := map[string]any{
+		"type":        []string{"array", "null"},
+		"items":       map[string]any{"type": []string{"string", "object"}},
+		"description": "Names or selection groups. Use null for all or [] for none.",
+	}
+	updateSchema := engine.ObjectSchema(map[string]any{
+		"persona_id":    personaID,
+		"system_prompt": map[string]any{"type": "string", "description": "New system prompt."},
+		"begin_dialogs": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Alternating user and assistant messages. Use [] to clear."},
+		"tools":         selection,
+		"skills":        selection,
+	}, []string{"persona_id"})
+	updateSchema["additionalProperties"] = false
+	updateSchema["minProperties"] = 2
+	cat.Register(engine.ToolDef{
+		Name:            "update_persona",
+		Category:        "ops",
+		Summary:         "Update only the supplied persona fields, preserving omitted settings (按字段更新人格).",
+		MinMode:         capability.ModeFull,
+		Risk:            engine.RiskSafeWrite,
+		RequiresBackend: true,
+		InputSchema:     updateSchema,
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			if err := validatePersonaUpdate(args); err != nil {
+				return nil, err
+			}
+			return d.Client.DoJSON(ctx, http.MethodPut, "/api/v1/personas/by-id", nil, args, client.RequestOptions{})
+		},
+	})
+
 	cat.Register(engine.ToolDef{
 		Name:            "list_skills",
 		Category:        "ops",
@@ -537,4 +582,54 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 			})
 		},
 	})
+}
+
+func validatePersonaUpdate(args map[string]any) error {
+	if len(args) == 1 {
+		return fmt.Errorf("supply at least one persona field to update")
+	}
+	for key, value := range args {
+		switch key {
+		case "persona_id":
+			continue
+		case "system_prompt":
+			if value == nil {
+				return fmt.Errorf("system_prompt cannot be null")
+			}
+		case "begin_dialogs", "tools", "skills":
+			if err := validatePersonaList(key, value); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unknown persona field %q", key)
+		}
+	}
+	return nil
+}
+
+func validatePersonaList(key string, value any) error {
+	dialogs := key == "begin_dialogs"
+	if !dialogs && value == nil {
+		return nil
+	}
+	var count int
+	switch items := value.(type) {
+	case []string:
+		count = len(items)
+	case []any:
+		count = len(items)
+		for i, item := range items {
+			_, name := item.(string)
+			_, group := item.(map[string]any)
+			if !name && (dialogs || !group) {
+				return fmt.Errorf("invalid %s entry at index %d", key, i)
+			}
+		}
+	default:
+		return fmt.Errorf("%s must be an array", key)
+	}
+	if dialogs && count%2 != 0 {
+		return fmt.Errorf("begin_dialogs must contain user and assistant pairs")
+	}
+	return nil
 }
