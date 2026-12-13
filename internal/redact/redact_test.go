@@ -13,6 +13,7 @@ func TestRedactDataAndPreserveSafeFields(t *testing.T) {
 		"total_tokens":              3400,
 		"password_upgrade_required": false,
 		"note":                      "Authorization Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig and abk_1234567890abcdef",
+		"sources":                   []any{map[string]any{"__template_key": "source", "template_key": "secret"}},
 		"nested": map[string]any{
 			"bot_token": "99999:secret-token",
 			"model":     "gpt-4.1",
@@ -38,6 +39,10 @@ func TestRedactDataAndPreserveSafeFields(t *testing.T) {
 	note, _ := out["note"].(string)
 	if strings.Contains(note, "eyJhbGci") || strings.Contains(note, "abk_12345678") {
 		t.Errorf("inline secrets were not masked: %q", note)
+	}
+	source := out["sources"].([]any)[0].(map[string]any)
+	if source["__template_key"] != "source" || source["template_key"] != MaskedValue {
+		t.Errorf("unexpected template redaction: %+v", source)
 	}
 	nested := out["nested"].(map[string]any)
 	if nested["bot_token"] != MaskedValue || nested["model"] != "gpt-4.1" {
