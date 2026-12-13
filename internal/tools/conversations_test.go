@@ -68,11 +68,24 @@ func TestGetConversationExactIdentityAndUnicodeLimits(t *testing.T) {
 	if row["cid"] != "wanted" || row["history_truncated"] != true || !json.Valid([]byte(text)) || strings.Contains(text, "discard") || !strings.Contains(text, "9007199254740993") {
 		t.Fatal("incorrect message selection or numeric precision")
 	}
-	runes := []rune(text)
-	n := len(runes) - strings.Index(text, "甲") - 1
-	cut := invoke(n)
-	if cut["history"] != nil || cut["history_preview"] != string(runes[len(runes)-n:]) || cut["history_total_messages"] != 2 {
-		t.Fatalf("wrong Unicode suffix: %v", cut)
+	n := len([]rune(text))
+	if exact := invoke(n); exact["history"] != text {
+		t.Fatalf("message at the Unicode limit was lost: %v", exact)
+	}
+	cut := invoke(n - 1)
+	if cut["history"] != "[]" || cut["history_truncated"] != true || cut["history_total_messages"] != 2 {
+		t.Fatalf("expected an empty array for an oversized message: %v", cut)
+	}
+}
+
+func TestHistoryCharLimitKeepsCompleteRecentMessages(t *testing.T) {
+	const recent = `[{"content":"你好","role":"assistant"},{"content":"a,b","role":"tool"}]`
+	row := map[string]any{"history": `[{"content":"old"},` + recent[1:]}
+	if err := (historyLimits{chars: len([]rune(recent))}).apply(row); err != nil {
+		t.Fatal(err)
+	}
+	if row["history"] != recent || row["history_truncated"] != true || row["history_total_messages"] != 3 || row["history_preview"] != nil {
+		t.Fatalf("wrong message suffix: %v", row)
 	}
 }
 

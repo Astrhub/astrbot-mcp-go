@@ -21,7 +21,7 @@ import (
 func registerConversations(cat *engine.Catalog, d *Deps) {
 	limits := map[string]any{
 		"max_messages": map[string]any{"type": "integer", "minimum": 0, "description": "Keep the newest N messages; 0 removes this limit."},
-		"max_chars":    map[string]any{"type": "integer", "minimum": 0, "description": "Keep at most N Unicode characters of serialized history; a cut JSON value is returned as history_preview. 0 removes this limit."},
+		"max_chars":    map[string]any{"type": "integer", "minimum": 0, "description": "Keep the newest complete messages that fit in N Unicode characters of serialized history. Returns [] if none fit. 0 removes this limit."},
 	}
 	list := maps.Clone(limits)
 	list["page"] = map[string]any{"type": "integer", "description": "One-based page of matching conversations."}
@@ -87,21 +87,26 @@ func (l historyLimits) apply(row map[string]any) error {
 	if cut {
 		messages = messages[len(messages)-l.messages:]
 	}
-	encoded, err := json.Marshal(messages)
-	if err != nil {
-		return fmt.Errorf("encode conversation history: %w", err)
-	}
-	if l.chars > 0 && utf8.RuneCount(encoded) > l.chars {
-		start := len(encoded)
-		for i := 0; i < l.chars; i++ {
-			_, size := utf8.DecodeLastRune(encoded[:start])
-			start -= size
+	encoded := make([]string, len(messages))
+	chars := 2 // Include both array brackets.
+	for i := len(messages) - 1; i >= 0; i-- {
+		message, err := json.Marshal(messages[i])
+		if err != nil {
+			return fmt.Errorf("encode conversation message: %w", err)
 		}
-		delete(row, "history")
-		row["history_preview"], row["history_truncated"] = string(encoded[start:]), true
-	} else {
-		row["history"], row["history_truncated"] = string(encoded), cut
+		if l.chars > 0 {
+			chars += utf8.RuneCount(message)
+			if chars > l.chars {
+				encoded = encoded[i+1:]
+				cut = true
+				break
+			}
+			chars++ // Reserve a comma before the next message.
+		}
+		encoded[i] = string(message)
 	}
+	row["history"] = "[" + strings.Join(encoded, ",") + "]"
+	row["history_truncated"] = cut
 	return nil
 }
 
