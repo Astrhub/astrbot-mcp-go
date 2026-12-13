@@ -187,6 +187,10 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 一次工具调用始终使用同一连接的目录、凭据与数据源。切换实例只影响后续调用，不会把已开始的查询或配置写回转到新实例。
 
+`list_knowledge_bases` 列出知识库 ID 和名称。用 `kb_id` 调用 `list_knowledge_base_documents` 查看文档，再把 `kb_id` 和 `doc_id` 传给 `list_knowledge_base_chunks` 查看分块。三个列表都支持 `page` 和 `page_size`。
+
+`retrieve_knowledge_base` 需要 `dev` 或 `full` 档。`kb_id` 用于请求路径，`kb_names` 指定实际检索的知识库名称列表，不能为空。用 `query` 指定检索内容，`top_k` 默认是 5。`delete_knowledge_base_document` 会删除指定文档和分块，`delete_knowledge_base` 会删除整个知识库，两者都需要 `full` 档。
+
 并发连接或断开时，以较晚的显式请求为准；被取代的握手不会发布连接或改变权限档位。多个工具同时触发按需连接时共用正在进行的连接。
 
 `list_traces` 默认合并摘要、详情、span 和事件中的模型归属，去重后返回 `models_used`；只有一个模型来源时也返回 `provider_id` 和 `model`。每页最多查 10 条候选链路，传 `include_model: false` 可跳过详情查询并取最多 100 条。`model` 和 `provider_id` 按同一次调用精确筛选当前页；`candidate_total` 是筛选前的候选总数，空页也应继续使用 `history.cursor`，直到游标为空。

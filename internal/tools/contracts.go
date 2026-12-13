@@ -54,6 +54,13 @@ var fastAPIRoutes = map[string][]string{
 	"list_skills":              {"GET /skills"},
 	"list_backups":             {"GET /backups"},
 	"create_backup":            {"POST /backups"},
+
+	"list_knowledge_bases":           {"GET /knowledge-bases"},
+	"list_knowledge_base_documents":  {"GET /knowledge-bases/{kb_id}/documents"},
+	"list_knowledge_base_chunks":     {"GET /knowledge-bases/{kb_id}/chunks"},
+	"retrieve_knowledge_base":        {"POST /knowledge-bases/{kb_id}/retrieve"},
+	"delete_knowledge_base_document": {"DELETE /knowledge-bases/{kb_id}/documents/{document_id}"},
+	"delete_knowledge_base":          {"DELETE /knowledge-bases/{kb_id}"},
 }
 
 // Actions are independently discoverable, but all routes for a selected action must exist.
@@ -111,6 +118,10 @@ var suppliedQueries = map[string][]string{
 	"GET /trace/history":                   {"page", "limit"},
 	"GET /stats":                           {"offset_sec"},
 	"GET /stats/provider-tokens":           {"days"},
+
+	"GET /knowledge-bases":                   {"page", "page_size"},
+	"GET /knowledge-bases/{kb_id}/documents": {"page", "page_size", "search"},
+	"GET /knowledge-bases/{kb_id}/chunks":    {"doc_id", "page", "page_size"},
 }
 
 // FastAPIChecks keeps partial tools visible and records the individual actions they cannot serve.
