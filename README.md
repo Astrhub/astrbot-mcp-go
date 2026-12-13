@@ -169,7 +169,7 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 `search_tools` 的工具列表始终在顶层 `results`。联合检索增加 `openapi` 或 `openapi_error`，不再使用旧的 `tools.results`。支持结构化输出的客户端可直接读取 `structuredContent`。
 
-当 `query` 为空或 `top_k` 大于 10 时，`search_tools` 默认省略 `input_schema`。传 `top_k: 1000` 即可浏览完整目录。用工具名定向查询时，默认返回参数 Schema。显式传入 `include_schema: true` 或 `false` 可以覆盖默认行为。
+`search_tools` 仅在 `query` 非空且请求的 `top_k` 不超过 10 时默认返回 `input_schema`。`top_k` 默认为 10。浏览完整目录可传 `top_k: 1000`，查看单个工具的参数可传 `query: "list_plugins", top_k: 1`。显式传入 `include_schema: true` 或 `false` 可以覆盖默认行为。
 
 `list_conversations` 默认只返回会话元数据。用 `platform` 按平台筛选，需要正文时传 `include_history: true`。在不支持服务端省略正文的旧版上，MCP 会在返回前移除 `history`。
 

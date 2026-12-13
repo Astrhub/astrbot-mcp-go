@@ -8,6 +8,9 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 )
 
+// DefaultTopK is the default number of catalog search results.
+const DefaultTopK = 10
+
 // SearchHit describes one matched tool from Catalog.Search.
 type SearchHit struct {
 	Name                   string            `json:"name"`
@@ -98,7 +101,7 @@ func (c *Catalog) Search(
 	listCategories bool,
 ) SearchResult {
 	if topK <= 0 {
-		topK = 10
+		topK = DefaultTopK
 	}
 
 	catFilter := strings.ToLower(strings.TrimSpace(category))
