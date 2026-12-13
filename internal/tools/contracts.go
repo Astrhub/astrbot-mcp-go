@@ -49,6 +49,8 @@ var fastAPIRoutes = map[string][]string{
 	"run_cron_job":             {"POST /cron/jobs/{job_id}/run"},
 	"list_agent_configs":       {"GET /agent-configs", "GET /agent-runtimes"},
 	"list_personas":            {"GET /personas"},
+	"get_persona":              {"GET /personas/by-id"},
+	"update_persona":           {"PUT /personas/by-id"},
 	"list_skills":              {"GET /skills"},
 	"list_backups":             {"GET /backups"},
 	"create_backup":            {"POST /backups"},
@@ -102,6 +104,7 @@ var fastAPIActions = map[string]map[string][]string{
 
 var suppliedQueries = map[string][]string{
 	"GET /sessions/overrides":              {"umo"},
+	"GET /personas/by-id":                  {"persona_id"},
 	"DELETE /mcp/servers/by-name":          {"server_name"},
 	"GET /conversations":                   {"page", "page_size", "include_history"},
 	"GET /conversations/{conversation_id}": {"user_id"},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
@@ -494,6 +495,51 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 		},
 	})
 
+	personaID := map[string]any{"type": "string", "description": "Exact persona ID from list_personas."}
+	cat.Register(engine.ToolDef{
+		Name:            "get_persona",
+		Category:        "ops",
+		Summary:         "Read a persona by ID, including its prompt, dialogs, tools and skills (读取人格详情).",
+		MinMode:         capability.ModeAudit,
+		Risk:            engine.RiskRead,
+		RequiresBackend: true,
+		InputSchema:     engine.ObjectSchema(map[string]any{"persona_id": personaID}, []string{"persona_id"}),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			query := map[string]string{"persona_id": args["persona_id"].(string)}
+			return d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/personas/by-id", query, nil, client.RequestOptions{})
+		},
+	})
+
+	selection := map[string]any{
+		"type":        []string{"array", "null"},
+		"items":       map[string]any{"type": "string", "minLength": 1},
+		"description": "Replace the selection with a list of names. Use null for all or [] for none. Omit to keep existing selections, including source groups.",
+	}
+	updateSchema := engine.ObjectSchema(map[string]any{
+		"persona_id":    personaID,
+		"system_prompt": map[string]any{"type": "string", "minLength": 1, "description": "New nonblank system prompt."},
+		"begin_dialogs": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Alternating user and assistant messages. Use [] to clear."},
+		"tools":         selection,
+		"skills":        selection,
+	}, []string{"persona_id"})
+	updateSchema["additionalProperties"] = false
+	updateSchema["minProperties"] = 2
+	cat.Register(engine.ToolDef{
+		Name:            "update_persona",
+		Category:        "ops",
+		Summary:         "Update only the supplied persona fields, preserving omitted settings (按字段更新人格).",
+		MinMode:         capability.ModeFull,
+		Risk:            engine.RiskSafeWrite,
+		RequiresBackend: true,
+		InputSchema:     updateSchema,
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			if err := validatePersonaUpdate(args); err != nil {
+				return nil, &engine.ValidationError{Tool: "update_persona", Message: err.Error(), InputSchema: updateSchema}
+			}
+			return d.Client.DoJSON(ctx, http.MethodPut, "/api/v1/personas/by-id", nil, args, client.RequestOptions{})
+		},
+	})
+
 	cat.Register(engine.ToolDef{
 		Name:            "list_skills",
 		Category:        "ops",
@@ -537,4 +583,57 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 			})
 		},
 	})
+}
+
+func validatePersonaUpdate(args map[string]any) error {
+	if len(args) == 1 {
+		return fmt.Errorf("supply at least one persona field to update")
+	}
+	for key, value := range args {
+		switch key {
+		case "persona_id":
+			continue
+		case "system_prompt":
+			if engine.ArgString(args, key, "") == "" {
+				return fmt.Errorf("system_prompt cannot be blank")
+			}
+		case "begin_dialogs", "tools", "skills":
+			if err := validatePersonaList(key, value); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unknown persona field %q", key)
+		}
+	}
+	return nil
+}
+
+func validatePersonaList(key string, value any) error {
+	dialogs := key == "begin_dialogs"
+	if !dialogs && value == nil {
+		return nil
+	}
+	items, ok := value.([]string)
+	if !ok {
+		raw, ok := value.([]any)
+		if !ok {
+			return fmt.Errorf("%s must be an array of strings", key)
+		}
+		for i, item := range raw {
+			text, ok := item.(string)
+			if !ok {
+				return fmt.Errorf("%s[%d] must be a string", key, i)
+			}
+			items = append(items, text)
+		}
+	}
+	if dialogs && len(items)%2 != 0 {
+		return fmt.Errorf("begin_dialogs must contain user and assistant pairs")
+	}
+	for i, item := range items {
+		if !dialogs && strings.TrimSpace(item) == "" {
+			return fmt.Errorf("%s[%d] cannot be blank", key, i)
+		}
+	}
+	return nil
 }
