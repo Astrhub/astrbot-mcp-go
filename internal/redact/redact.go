@@ -31,7 +31,8 @@ var (
 		"api_key_id":                true,
 		"key_prefix":                true,
 		"key_id":                    true,
-		"__template_key":            true,
+		// AstrBot template_list uses this key for a template type such as "keyword".
+		"__template_key": true,
 	}
 
 	sensitiveKeyTokens = []string{
