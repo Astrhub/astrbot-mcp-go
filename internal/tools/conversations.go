@@ -21,7 +21,7 @@ import (
 func registerConversations(cat *engine.Catalog, d *Deps) {
 	limits := map[string]any{
 		"max_messages": map[string]any{"type": "integer", "minimum": 0, "description": "Keep the newest N messages; 0 removes this limit."},
-		"max_chars":    map[string]any{"type": "integer", "minimum": 0, "description": "Keep the newest complete messages that fit in N Unicode characters of serialized history. Returns [] if none fit. 0 removes this limit."},
+		"max_chars":    map[string]any{"type": "integer", "minimum": 0, "description": "Keep consecutive complete messages starting with the newest, in original order. Returns [] if the newest does not fit. Allow at least 2 Unicode characters for the JSON array, or 0 for no limit."},
 	}
 	list := maps.Clone(limits)
 	list["page"] = map[string]any{"type": "integer", "description": "One-based page of matching conversations."}
@@ -65,6 +65,9 @@ func readHistoryLimits(args map[string]any, defaults historyLimits) (historyLimi
 	if l.messages < 0 || l.chars < 0 {
 		return l, fmt.Errorf("max_messages and max_chars must be nonnegative")
 	}
+	if l.chars == 1 {
+		return l, fmt.Errorf("max_chars must be 0 or at least 2 to fit a JSON array")
+	}
 	return l, nil
 }
 
@@ -97,6 +100,7 @@ func (l historyLimits) apply(row map[string]any) error {
 		if l.chars > 0 {
 			chars += utf8.RuneCount(message)
 			if chars > l.chars {
+				row["history_next_max_chars"] = chars
 				encoded = encoded[i+1:]
 				cut = true
 				break

@@ -175,7 +175,11 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 
 扫描时遇到重复 `cid`、上游总数或页数变化，或读完的唯一 ID 数与上游总数不符，MCP 都会报错并提示重试。若扫描期间发生了无法从分页结果识别的等量替换或更新时间变化，结果仍可能来自不同时间点。旧版列表会同时发送正文，大会话可调小 `page_size`。
 
-`get_conversation(cid)` 按精确 ID 读取跨平台会话，默认返回最近 20 条消息、最多 16,000 个字符。它和启用正文的列表都支持 `max_messages`、`max_chars`，传 `0` 取消对应限制。`history` 是序列化的 JSON 数组。超出字符上限时，MCP 从最新一条开始保留能放下的连续完整消息，按原顺序返回，并将 `history_truncated` 设为 `true`。如果连最新一条都放不下，`history` 就返回 `[]`。
+`get_conversation(cid)` 按精确 ID 读取跨平台会话，默认返回最近 20 条消息、最多 16,000 个字符。它和启用正文的列表都支持 `max_messages`、`max_chars`，传 `0` 取消对应限制。启用字符限制时，`max_chars` 至少为 2，以便容纳空数组。
+
+超出字符上限时，MCP 从最新一条开始保留能放下的连续完整消息，按原顺序返回。如果连最新一条都放不下，`history` 就返回 `[]`。把 `max_chars` 调到 `history_next_max_chars`，可以多读一条完整消息。
+
+从 v1.1.0 升级的客户端请改为解析 `history` 中的 JSON 数组字符串，并用 `history_truncated` 判断是否截断。超过字符上限时，响应不再包含 `history_preview`。
 
 `get_session_overrides` 需要精确的 `umo`。省略 `profile_id` 会读取会话当前生效的配置；传空字符串可预览路由决定的配置，传具体 ID 可预览指定配置。返回的配置会脱敏。
 
