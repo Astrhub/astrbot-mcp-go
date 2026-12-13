@@ -70,11 +70,15 @@ func TestPersonaReadAndPartialUpdate(t *testing.T) {
 	}
 	for _, args := range []map[string]any{
 		{"persona_id": id}, {"persona_id": id, "typo": true},
+		{"persona_id": id, "system_prompt": "  "},
 		{"persona_id": id, "begin_dialogs": []any{"hello"}},
+		{"persona_id": id, "tools": []any{map[string]any{}}},
+		{"persona_id": id, "skills": []any{" "}},
 		{"persona_id": id, "tools": "search"}, {"persona_id": id, "skills": []any{false}},
 	} {
-		if _, err := call("update_persona", args); err == nil {
-			t.Fatalf("accepted invalid update: %v", args)
+		_, err := call("update_persona", args)
+		if validation, ok := err.(*engine.ValidationError); !ok || validation.InputSchema == nil {
+			t.Fatalf("expected schema feedback for %v, got %v", args, err)
 		}
 	}
 }

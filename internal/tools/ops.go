@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
@@ -511,12 +512,12 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 
 	selection := map[string]any{
 		"type":        []string{"array", "null"},
-		"items":       map[string]any{"type": []string{"string", "object"}},
-		"description": "Names or selection groups. Use null for all or [] for none.",
+		"items":       map[string]any{"type": "string", "minLength": 1},
+		"description": "Replace the selection with a list of names. Use null for all or [] for none. Omit to keep existing selections, including source groups.",
 	}
 	updateSchema := engine.ObjectSchema(map[string]any{
 		"persona_id":    personaID,
-		"system_prompt": map[string]any{"type": "string", "description": "New system prompt."},
+		"system_prompt": map[string]any{"type": "string", "minLength": 1, "description": "New nonblank system prompt."},
 		"begin_dialogs": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Alternating user and assistant messages. Use [] to clear."},
 		"tools":         selection,
 		"skills":        selection,
@@ -533,7 +534,7 @@ func registerOps(cat *engine.Catalog, d *Deps) {
 		InputSchema:     updateSchema,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if err := validatePersonaUpdate(args); err != nil {
-				return nil, err
+				return nil, &engine.ValidationError{Tool: "update_persona", Message: err.Error(), InputSchema: updateSchema}
 			}
 			return d.Client.DoJSON(ctx, http.MethodPut, "/api/v1/personas/by-id", nil, args, client.RequestOptions{})
 		},
@@ -593,8 +594,8 @@ func validatePersonaUpdate(args map[string]any) error {
 		case "persona_id":
 			continue
 		case "system_prompt":
-			if value == nil {
-				return fmt.Errorf("system_prompt cannot be null")
+			if engine.ArgString(args, key, "") == "" {
+				return fmt.Errorf("system_prompt cannot be blank")
 			}
 		case "begin_dialogs", "tools", "skills":
 			if err := validatePersonaList(key, value); err != nil {
@@ -612,24 +613,27 @@ func validatePersonaList(key string, value any) error {
 	if !dialogs && value == nil {
 		return nil
 	}
-	var count int
-	switch items := value.(type) {
-	case []string:
-		count = len(items)
-	case []any:
-		count = len(items)
-		for i, item := range items {
-			_, name := item.(string)
-			_, group := item.(map[string]any)
-			if !name && (dialogs || !group) {
-				return fmt.Errorf("invalid %s entry at index %d", key, i)
-			}
+	items, ok := value.([]string)
+	if !ok {
+		raw, ok := value.([]any)
+		if !ok {
+			return fmt.Errorf("%s must be an array of strings", key)
 		}
-	default:
-		return fmt.Errorf("%s must be an array", key)
+		for i, item := range raw {
+			text, ok := item.(string)
+			if !ok {
+				return fmt.Errorf("%s[%d] must be a string", key, i)
+			}
+			items = append(items, text)
+		}
 	}
-	if dialogs && count%2 != 0 {
+	if dialogs && len(items)%2 != 0 {
 		return fmt.Errorf("begin_dialogs must contain user and assistant pairs")
+	}
+	for i, item := range items {
+		if !dialogs && strings.TrimSpace(item) == "" {
+			return fmt.Errorf("%s[%d] cannot be blank", key, i)
+		}
 	}
 	return nil
 }
