@@ -130,7 +130,7 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 			t.Fatalf("unexpected search envelope with include_openapi=%t", include)
 		}
 	}
-	all := mustCallTool(t, cs, "search_tools", map[string]any{"top_k": 1000, "include_schema": false})
+	all := mustCallTool(t, cs, "search_tools", map[string]any{"top_k": 1000})
 	if all.IsError {
 		t.Fatalf("full catalog search failed: %s", firstText(all))
 	}
@@ -141,6 +141,27 @@ func TestMCPServerEndToEndFlow(t *testing.T) {
 	wantCount := len(rt.current().catalog.All())
 	if err := json.Unmarshal([]byte(firstText(all)), &catalog); err != nil || wantCount == 0 || catalog.Total != wantCount || len(catalog.Results) != wantCount {
 		t.Fatalf("catalog has %d results, reports %d, registered %d, err=%v", len(catalog.Results), catalog.Total, wantCount, err)
+	}
+
+	for _, hit := range catalog.Results {
+		if hit["input_schema"] != nil || hit["name"] == nil || hit["category"] == nil || hit["summary"] == nil || hit["available_in_current_mode"] == nil {
+			t.Fatalf("expected a compact catalog entry for %v", hit["name"])
+		}
+	}
+	for _, tc := range []struct {
+		args       map[string]any
+		wantSchema bool
+	}{
+		{map[string]any{}, false},
+		{map[string]any{"query": "plugin", "top_k": 50}, false},
+		{map[string]any{"query": "list_plugins"}, true},
+		{map[string]any{"include_schema": true}, true},
+		{map[string]any{"query": "list_plugins", "include_schema": false}, false},
+	} {
+		found := mustCallTool(t, cs, "search_tools", tc.args)
+		if found.IsError || strings.Contains(firstText(found), `"input_schema"`) != tc.wantSchema {
+			t.Fatalf("unexpected schema visibility for %v", tc.args)
+		}
 	}
 
 	// 3. Audit mode allows list_plugins & search_openapi, rejects reload_plugin.

@@ -267,7 +267,7 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			"query":           map[string]any{"type": "string", "description": "Search keyword in English or Chinese (e.g. 'reload plugin', '重载插件', 'trace', '日志', 'openapi')."},
 			"category":        map[string]any{"type": "string", "enum": []string{"observability", "plugins", "chat", "ops", "openapi"}, "description": "Optional category filter."},
 			"only_available":  map[string]any{"type": "boolean", "description": "Only return tools permitted in this mode and not known to be incompatible with this instance (default false)."},
-			"include_schema":  map[string]any{"type": "boolean", "description": "Include exact input_schema for matched tools (default true)."},
+			"include_schema":  map[string]any{"type": "boolean", "description": "Include exact input_schema. Defaults to true for a nonempty query with up to 10 requested results, false for catalog browsing."},
 			"list_categories": map[string]any{"type": "boolean", "description": "Include per-category summary counts."},
 			"include_openapi": map[string]any{"type": "boolean", "description": "Also search matching AstrBot OpenAPI v1 endpoints for query."},
 			"top_k":           map[string]any{"type": "integer", "description": "Maximum results (default 10). Use total_tools to browse the complete catalog."},
@@ -285,14 +285,16 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 			return errorResult(err), nil
 		}
 		query := engine.ArgString(args, "query", "")
+		topK := engine.ArgInt(args, "top_k", 10)
+		includeSchema := engine.ArgBool(args, "include_schema", query != "" && topK <= 10)
 		c := r.current()
 		res := c.catalog.Search(
 			query,
 			engine.ArgString(args, "category", ""),
 			r.Gate,
 			engine.ArgBool(args, "only_available", false),
-			engine.ArgInt(args, "top_k", 10),
-			engine.ArgBool(args, "include_schema", true),
+			topK,
+			includeSchema,
 			engine.ArgBool(args, "list_categories", false),
 		)
 		out := struct {
