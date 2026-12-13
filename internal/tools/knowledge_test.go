@@ -43,11 +43,11 @@ func TestKnowledgeBaseRequests(t *testing.T) {
 		{"list_knowledge_bases", capability.ModeAudit,
 			map[string]any{"page": 2, "page_size": 5}, "GET", "?page=2&page_size=5"},
 		{"list_knowledge_base_documents", capability.ModeAudit,
-			map[string]any{"kb_id": "k", "page": 2, "page_size": 5, "search": "a b"}, "GET", "/k/documents?page=2&page_size=5&search=a+b"},
+			map[string]any{"kb_id": "k", "page": 2, "page_size": 500, "search": "a b"}, "GET", "/k/documents?page=2&page_size=100&search=a+b"},
 		{"list_knowledge_base_chunks", capability.ModeAudit,
 			map[string]any{"kb_id": "k", "doc_id": "a&b", "page": 2, "page_size": 5}, "GET", "/k/chunks?doc_id=a%26b&page=2&page_size=5"},
 		{"retrieve_knowledge_base", capability.ModeDev,
-			map[string]any{"kb_id": "k", "query": "hello", "kb_names": []any{"docs"}, "top_k": 3}, "POST", "/k/retrieve"},
+			map[string]any{"kb_id": "k", "query": " hello ", "kb_names": []any{" docs "}, "top_k": 3}, "POST", "/k/retrieve"},
 		{"delete_knowledge_base_document", capability.ModeFull,
 			map[string]any{"kb_id": "k", "doc_id": "d"}, "DELETE", "/k/documents/d"},
 		{"delete_knowledge_base", capability.ModeFull,
@@ -83,5 +83,30 @@ func TestKnowledgeBaseRejectsMissingOrInvalidParameters(t *testing.T) {
 		if _, err := cat.Call(t.Context(), nil, nil, "retrieve_knowledge_base", args); err == nil {
 			t.Errorf("accepted invalid kb_names: %#v", names)
 		}
+	}
+}
+
+func TestKnowledgeBaseContractsRequireSupportedQueries(t *testing.T) {
+	ops := map[string][]string{
+		"GET /api/v1/knowledge-bases":                                    {"page", "page_size"},
+		"GET /api/v1/knowledge-bases/{kb_id}/documents":                  {"page", "page_size", "search"},
+		"GET /api/v1/knowledge-bases/{kb_id}/chunks":                     {"doc_id", "page", "page_size"},
+		"POST /api/v1/knowledge-bases/{kb_id}/retrieve":                  {},
+		"DELETE /api/v1/knowledge-bases/{kb_id}/documents/{document_id}": {},
+		"DELETE /api/v1/knowledge-bases/{kb_id}":                         {},
+	}
+	checks, _ := FastAPIChecks(ops, false)
+	for _, name := range []string{
+		"list_knowledge_bases", "list_knowledge_base_documents", "list_knowledge_base_chunks",
+		"retrieve_knowledge_base", "delete_knowledge_base_document", "delete_knowledge_base",
+	} {
+		if checks[name] != "" {
+			t.Fatalf("supported knowledge-base tool %s was hidden: %s", name, checks[name])
+		}
+	}
+	delete(ops, "GET /api/v1/knowledge-bases/{kb_id}/chunks")
+	checks, _ = FastAPIChecks(ops, false)
+	if checks["list_knowledge_base_chunks"] == "" {
+		t.Fatal("chunk listing remained available without its endpoint")
 	}
 }

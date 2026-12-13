@@ -117,7 +117,7 @@ var suppliedQueries = map[string][]string{
 	"GET /stats/provider-tokens":           {"days"},
 
 	"GET /knowledge-bases":                   {"page", "page_size"},
-	"GET /knowledge-bases/{kb_id}/documents": {"page", "page_size"},
+	"GET /knowledge-bases/{kb_id}/documents": {"page", "page_size", "search"},
 	"GET /knowledge-bases/{kb_id}/chunks":    {"doc_id", "page", "page_size"},
 }
 

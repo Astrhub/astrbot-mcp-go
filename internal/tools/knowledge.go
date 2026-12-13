@@ -22,7 +22,7 @@ func knowledgeBasePath(args map[string]any) string {
 func knowledgePage(args map[string]any, defaultSize int) map[string]string {
 	return map[string]string{
 		"page":      strconv.Itoa(max(1, engine.ArgInt(args, "page", 1))),
-		"page_size": strconv.Itoa(max(1, engine.ArgInt(args, "page_size", defaultSize))),
+		"page_size": strconv.Itoa(min(max(1, engine.ArgInt(args, "page_size", defaultSize)), 100)),
 	}
 }
 
@@ -31,7 +31,7 @@ func registerKnowledgeBases(cat *engine.Catalog, d *Deps) {
 	docID := map[string]any{"type": "string", "description": "Document ID from list_knowledge_base_documents."}
 	page := map[string]any{
 		"page":      map[string]any{"type": "integer", "minimum": 1, "description": "One-based page number."},
-		"page_size": map[string]any{"type": "integer", "minimum": 1, "description": "Items per page."},
+		"page_size": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "Items per page, capped at 100."},
 	}
 	cat.Register(engine.ToolDef{
 		Name:            "list_knowledge_bases",
@@ -84,6 +84,12 @@ func registerKnowledgeBases(cat *engine.Catalog, d *Deps) {
 		},
 	})
 
+	retrieveSchema := engine.ObjectSchema(map[string]any{
+		"kb_id":    kbID,
+		"kb_names": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "minLength": 1}, "description": "Names of the knowledge bases to search, not their IDs."},
+		"query":    map[string]any{"type": "string", "minLength": 1, "description": "Retrieval query."},
+		"top_k":    map[string]any{"type": "integer", "minimum": 1, "description": "Maximum results (default 5)."},
+	}, []string{"kb_id", "kb_names", "query"})
 	cat.Register(engine.ToolDef{
 		Name:            "retrieve_knowledge_base",
 		Category:        "ops",
@@ -91,13 +97,10 @@ func registerKnowledgeBases(cat *engine.Catalog, d *Deps) {
 		MinMode:         capability.ModeDev,
 		Risk:            engine.RiskSafeWrite,
 		RequiresBackend: true,
-		InputSchema: engine.ObjectSchema(map[string]any{
-			"kb_id":    kbID,
-			"kb_names": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "minLength": 1}, "description": "Names of the knowledge bases to search, not their IDs."},
-			"query":    map[string]any{"type": "string", "description": "Retrieval query."},
-			"top_k":    map[string]any{"type": "integer", "minimum": 1, "description": "Maximum results (default 5)."},
-		}, []string{"kb_id", "kb_names", "query"}),
-		Handler: d.retrieveKnowledgeBase,
+		InputSchema:     retrieveSchema,
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			return d.retrieveKnowledgeBase(ctx, args, retrieveSchema)
+		},
 	})
 
 	cat.Register(engine.ToolDef{
@@ -128,29 +131,37 @@ func registerKnowledgeBases(cat *engine.Catalog, d *Deps) {
 	})
 }
 
-func (d *Deps) retrieveKnowledgeBase(ctx context.Context, args map[string]any) (any, error) {
+func (d *Deps) retrieveKnowledgeBase(ctx context.Context, args map[string]any, schema map[string]any) (any, error) {
+	validation := func(message string) (any, error) {
+		return nil, &engine.ValidationError{Tool: "retrieve_knowledge_base", Message: message, InputSchema: schema}
+	}
+	if strings.TrimSpace(engine.ArgString(args, "query", "")) == "" {
+		return validation("query cannot be blank")
+	}
 	names, _ := args["kb_names"].([]string)
 	if items, ok := args["kb_names"].([]any); ok {
 		for _, item := range items {
 			name, ok := item.(string)
 			if !ok {
-				return nil, fmt.Errorf("kb_names must contain only strings")
+				return validation("kb_names must contain only strings")
 			}
 			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
-		return nil, fmt.Errorf("kb_names must contain at least one knowledge base name")
+		return validation("kb_names must contain at least one knowledge base name")
 	}
-	for _, name := range names {
-		if strings.TrimSpace(name) == "" {
-			return nil, fmt.Errorf("kb_names cannot contain a blank name")
+	for i, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return validation(fmt.Sprintf("kb_names[%d] cannot be blank", i))
 		}
+		names[i] = name
 	}
 	topK := engine.ArgInt(args, "top_k", 5)
 	if topK < 1 {
-		return nil, fmt.Errorf("top_k must be positive")
+		return validation("top_k must be positive")
 	}
-	body := map[string]any{"kb_names": names, "query": args["query"], "top_k": topK}
+	body := map[string]any{"kb_names": names, "query": strings.TrimSpace(args["query"].(string)), "top_k": topK}
 	return d.Client.DoJSON(ctx, http.MethodPost, knowledgeBasePath(args)+"/retrieve", nil, body, client.RequestOptions{})
 }
