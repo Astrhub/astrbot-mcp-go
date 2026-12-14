@@ -126,32 +126,62 @@ func astrBot4Before(version string, minor, patch int) bool {
 	return err == nil && (currentMinor < minor || currentMinor == minor && currentPatch < patch)
 }
 
+// UploadReceipt identifies the attachment created for a zero-based message part.
+type UploadReceipt struct {
+	PartIndex    int    `json:"part_index"`
+	AttachmentID string `json:"attachment_id"`
+}
+
+// MessageError preserves confirmed uploads when a later operation fails.
+type MessageError struct {
+	Uploads []UploadReceipt
+	cause   error
+}
+
+func (e *MessageError) Error() string { return e.cause.Error() }
+func (e *MessageError) Unwrap() error { return e.cause }
+
+type preparedMessage struct {
+	content any
+	uploads []UploadReceipt
+}
+
+func (m preparedMessage) withReceipts(err error) error {
+	if err == nil || len(m.uploads) == 0 {
+		return err
+	}
+	return &MessageError{Uploads: m.uploads, cause: err}
+}
+
 // prepareMessage resolves local paths only after validation of the whole message.
-func (d *Deps) prepareMessage(ctx context.Context, args map[string]any) (any, error) {
+func (d *Deps) prepareMessage(ctx context.Context, args map[string]any) (preparedMessage, error) {
 	parts, ok := args["message"].([]any)
 	if !ok {
-		return engine.ArgString(args, "message", ""), nil
+		return preparedMessage{content: engine.ArgString(args, "message", "")}, nil
 	}
 
-	message := make([]any, len(parts))
+	resolvedParts := make([]any, len(parts))
+	message := preparedMessage{content: resolvedParts}
 	for i, raw := range parts {
 		part := raw.(map[string]any)
 		path := engine.ArgString(part, "local_path", "")
 		if path == "" {
-			message[i] = part
+			resolvedParts[i] = part
 			continue
 		}
 		attachment, err := d.uploadAttachment(ctx, path)
 		if err != nil {
-			return nil, fmt.Errorf("message[%d]: %w", i, err)
+			return preparedMessage{}, message.withReceipts(fmt.Errorf("message[%d]: %w", i, err))
 		}
+		id := engine.ArgString(attachment, "attachment_id", "")
+		message.uploads = append(message.uploads, UploadReceipt{PartIndex: i, AttachmentID: id})
 		resolved := maps.Clone(part)
 		delete(resolved, "local_path")
-		resolved["attachment_id"] = attachment["attachment_id"]
+		resolved["attachment_id"] = id
 		if filename := engine.ArgString(attachment, "filename", ""); filename != "" && resolved["filename"] == nil {
 			resolved["filename"] = filename
 		}
-		message[i] = resolved
+		resolvedParts[i] = resolved
 	}
 	return message, nil
 }

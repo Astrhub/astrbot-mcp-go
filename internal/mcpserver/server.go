@@ -21,6 +21,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
+	"github.com/Astrhub/astrbot-mcp-go/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -638,6 +639,10 @@ func errorResult(err error) *mcp.CallToolResult {
 	if errors.As(err, &unavailable) {
 		payload["tool"] = unavailable.Tool
 		payload["unavailable_reason"] = unavailable.Reason
+	}
+	var messageErr *tools.MessageError
+	if errors.As(err, &messageErr) {
+		payload["uploaded_attachments"] = messageErr.Uploads
 	}
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {

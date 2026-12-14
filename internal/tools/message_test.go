@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -174,6 +175,27 @@ func TestMessageLocalFilesRequireFullMode(t *testing.T) {
 		if _, err := call(name, args); err == nil || !strings.Contains(err.Error(), "full") {
 			t.Errorf("%s should require full mode, got %v", name, err)
 		}
+	}
+}
+
+func TestMessagePartialUploadPreservesReceipts(t *testing.T) {
+	call := messageCaller(t, capability.ModeFull, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/file" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		fmt.Fprint(w, `{"status":"ok","data":{"attachment_id":"new"}}`)
+	})
+	path := messageFile(t)
+	parts := []any{
+		map[string]any{"type": "file", "attachment_id": "existing"},
+		map[string]any{"type": "file", "local_path": path},
+		map[string]any{"type": "file", "local_path": path + ".missing"},
+	}
+	_, err := call("send_im_message", map[string]any{"umo": "test:FriendMessage:123", "message": parts})
+	var failed *MessageError
+	want := []UploadReceipt{{PartIndex: 1, AttachmentID: "new"}}
+	if !errors.As(err, &failed) || !errors.Is(err, os.ErrNotExist) || !reflect.DeepEqual(failed.Uploads, want) {
+		t.Fatalf("missing receipts or cause: %#v", err)
 	}
 }
 

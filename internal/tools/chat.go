@@ -69,7 +69,7 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 			}
 
 			payload := map[string]any{
-				"message":          msg,
+				"message":          msg.content,
 				"enable_streaming": engine.ArgBool(args, "enable_streaming", true),
 			}
 			// API keys create the session in /chat under the caller's username.
@@ -80,12 +80,12 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 					"platform_id": platformID,
 				}, nil, client.RequestOptions{})
 				if err != nil {
-					return nil, fmt.Errorf("create WebChat session: %w", err)
+					return nil, msg.withReceipts(fmt.Errorf("create WebChat session: %w", err))
 				}
 				session, _ := created.(map[string]any)
 				sessionID = engine.ArgString(session, "session_id", "")
 				if sessionID == "" {
-					return nil, fmt.Errorf("create WebChat session: missing session_id")
+					return nil, msg.withReceipts(fmt.Errorf("create WebChat session: missing session_id"))
 				}
 			}
 			if sessionID != "" {
@@ -173,7 +173,7 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 
 			timedOut := errors.Is(err, context.DeadlineExceeded)
 			if err != nil && !timedOut {
-				return nil, err
+				return nil, msg.withReceipts(err)
 			}
 
 			result := map[string]any{
@@ -194,6 +194,9 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 			}
 			if len(streamErrors) > 0 {
 				result["errors"] = streamErrors
+			}
+			if len(msg.uploads) > 0 && (!completed || len(streamErrors) > 0) {
+				result["uploaded_attachments"] = msg.uploads
 			}
 			if agentStats != nil {
 				result["agent_stats"] = agentStats
@@ -337,10 +340,11 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 			if err != nil {
 				return nil, err
 			}
-			return d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/im/messages", nil, map[string]any{
+			result, err := d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/im/messages", nil, map[string]any{
 				"umo":     engine.ArgString(args, "umo", ""),
-				"message": msg,
+				"message": msg.content,
 			}, client.RequestOptions{})
+			return result, msg.withReceipts(err)
 		},
 	})
 }
