@@ -181,7 +181,11 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 	if body != nil {
 		payload.newReader = func() io.Reader { return bytes.NewReader(body) }
 	}
-	return c.doRaw(ctx, method, path, query, payload, opts)
+	hc := c.httpClient
+	if opts.Timeout > 0 && opts.Timeout != c.timeout {
+		hc = &http.Client{Timeout: opts.Timeout}
+	}
+	return c.doRaw(ctx, hc, method, path, query, payload, opts)
 }
 
 // Each authentication attempt reads the payload from the start.
@@ -191,7 +195,7 @@ type requestBody struct {
 	newReader   func() io.Reader
 }
 
-func (c *Client) doRaw(ctx context.Context, method, path string, query map[string]string, body requestBody, opts RequestOptions) (int, http.Header, []byte, error) {
+func (c *Client) doRaw(ctx context.Context, hc *http.Client, method, path string, query map[string]string, body requestBody, opts RequestOptions) (int, http.Header, []byte, error) {
 	target := c.Target()
 	if target.Quart {
 		legacy, ok := quartReads[path]
@@ -208,11 +212,6 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query map[strin
 		return 0, nil, nil, err
 	}
 
-	hc := c.httpClient
-	if opts.Timeout > 0 && opts.Timeout != c.timeout {
-		hc = &http.Client{Timeout: opts.Timeout}
-	}
-
 	for attempt := 0; attempt < 2; attempt++ {
 		var reader io.Reader
 		if body.newReader != nil {
@@ -223,6 +222,11 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query map[strin
 			return 0, nil, nil, err
 		}
 		req.ContentLength = body.length
+		if body.newReader != nil {
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(body.newReader()), nil
+			}
+		}
 		if body.contentType != "" {
 			req.Header.Set("Content-Type", body.contentType)
 		}

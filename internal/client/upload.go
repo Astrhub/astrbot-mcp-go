@@ -42,11 +42,26 @@ func (c *Client) UploadFile(ctx context.Context, method, path string, query map[
 	if err != nil {
 		return nil, fmt.Errorf("prepare multipart upload: %w", err)
 	}
-	status, _, raw, err := c.doRaw(ctx, method, path, query, body, RequestOptions{Timeout: 120 * time.Second})
+	hc := *c.httpClient
+	hc.Timeout = 120 * time.Second
+	hc.CheckRedirect = checkUploadRedirect
+	status, _, raw, err := c.doRaw(ctx, &hc, method, path, query, body, RequestOptions{})
 	if err != nil {
 		return nil, err
 	}
+	if status >= 300 && status < 400 {
+		return nil, &APIError{StatusCode: status, Path: path, Message: "upload redirect was not followed"}
+	}
 	return decodeResponse(status, raw, path, false)
+}
+
+// Only replay file contents when the redirect preserves the method and origin.
+func checkUploadRedirect(req *http.Request, via []*http.Request) error {
+	first := via[0]
+	if len(via) >= 10 || req.Method != first.Method || req.URL.Scheme != first.URL.Scheme || !strings.EqualFold(req.URL.Host, first.URL.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 func (upload FileUpload) multipartBody(file *os.File, size int64) (requestBody, error) {

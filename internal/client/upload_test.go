@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,63 @@ import (
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/auth"
 )
+
+func TestUploadRedirects(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plugin.zip")
+	if err := os.WriteFile(path, []byte("plugin"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upload left the original server")
+	}))
+	defer other.Close()
+
+	for _, tc := range []struct {
+		code     int
+		location string
+		follow   bool
+	}{
+		{307, "/destination", true},
+		{308, "/destination", true},
+		{307, other.URL, false},
+		{308, "", false},
+		{302, "/destination", false},
+	} {
+		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+			var original []byte
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if r.URL.Path == "/upload" {
+					original = body
+					w.Header().Set("Location", tc.location)
+					w.WriteHeader(tc.code)
+					return
+				}
+				if !tc.follow || r.Method != http.MethodPost || !bytes.Equal(original, body) || !bytes.Contains(body, []byte("plugin.zip")) {
+					t.Errorf("unexpected replay: %s %s, body size %d", r.Method, r.URL, len(body))
+				}
+				fmt.Fprint(w, `{"status":"ok","data":"installed"}`)
+			}))
+			defer srv.Close()
+			api := New(srv.URL, time.Second, nil)
+			out, err := api.UploadFile(t.Context(), http.MethodPost, "/upload", nil, FileUpload{Path: path})
+			if tc.follow {
+				if err != nil || out != "installed" {
+					t.Fatalf("upload failed: %v, %v", out, err)
+				}
+				return
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.code {
+				t.Fatalf("expected redirect error, got %v, %v", out, err)
+			}
+		})
+	}
+}
 
 func TestUploadFileReplaysMultipartAfterRefresh(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "示例.png")
