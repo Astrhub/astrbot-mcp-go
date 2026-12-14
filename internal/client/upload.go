@@ -24,7 +24,7 @@ type FileUpload struct {
 }
 
 // UploadFile replays the same multipart bytes across redirects and authentication refreshes.
-func (c *Client) UploadFile(ctx context.Context, method, path string, query map[string]string, upload FileUpload) (result any, err error) {
+func (c *Client) UploadFile(ctx context.Context, method, path string, query map[string]string, upload FileUpload) (any, error) {
 	info, err := os.Stat(upload.Path)
 	if err != nil {
 		return nil, fmt.Errorf("stat upload file: %w", err)
@@ -36,11 +36,7 @@ func (c *Client) UploadFile(ctx context.Context, method, path string, query map[
 	if err != nil {
 		return nil, fmt.Errorf("create upload snapshot: %w", err)
 	}
-	defer func() {
-		if cleanupErr := errors.Join(snapshot.Close(), os.Remove(snapshot.Name())); cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("clean up upload snapshot: %w", cleanupErr))
-		}
-	}()
+	defer cleanupUpload(snapshot, os.Stderr)
 
 	body, err := upload.multipartBody(snapshot, info.Size())
 	if err != nil {
@@ -51,6 +47,18 @@ func (c *Client) UploadFile(ctx context.Context, method, path string, query map[
 		return nil, err
 	}
 	return decodeResponse(status, raw, path, false)
+}
+
+// Cleanup warnings are local and must not turn a committed upload into a failed request.
+func cleanupUpload(snapshot *os.File, warnings io.Writer) {
+	closeErr := snapshot.Close()
+	removeErr := os.Remove(snapshot.Name())
+	if errors.Is(removeErr, os.ErrNotExist) {
+		removeErr = nil
+	}
+	if err := errors.Join(closeErr, removeErr); err != nil {
+		fmt.Fprintf(warnings, "astrbot-mcp upload cleanup warning: %v\n", err)
+	}
 }
 
 func (upload FileUpload) multipartBody(snapshot *os.File, size int64) (requestBody, error) {

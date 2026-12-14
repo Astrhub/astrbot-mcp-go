@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,54 @@ func TestUploadRedirects(t *testing.T) {
 				t.Fatalf("expected redirect error, got %v, %v", out, err)
 			}
 		})
+	}
+}
+
+func TestUploadRemovedSnapshotPreservesSuccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot unlink the open snapshot")
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	path := filepath.Join(tmp, "note.txt")
+	if err := os.WriteFile(path, []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
+		files, err := filepath.Glob(filepath.Join(tmp, "astrbot-mcp-upload-*"))
+		if err != nil || len(files) != 1 {
+			t.Errorf("expected one snapshot: %v, %v", files, err)
+			return
+		}
+		if err := os.Remove(files[0]); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"status":"ok","data":{"attachment_id":"saved"}}`)
+	}))
+	defer srv.Close()
+	api := New(srv.URL, time.Second, nil)
+	out, err := api.UploadFile(t.Context(), http.MethodPost, "/api/v1/file", nil, FileUpload{Path: path})
+	if err != nil || out.(map[string]any)["attachment_id"] != "saved" {
+		t.Fatalf("lost confirmed upload: %v, %v", out, err)
+	}
+}
+
+func TestCleanupUploadReportsFailure(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "snapshot-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	cleanupUpload(f, &warnings)
+	if !strings.Contains(warnings.String(), "upload cleanup warning") {
+		t.Fatalf("missing close warning: %s", warnings.String())
 	}
 }
 
