@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -206,12 +207,7 @@ func (d *Deps) uploadAttachment(ctx context.Context, path string) (map[string]an
 	if target.UnavailableActions["upload_file"]["file"] != "" {
 		endpoint = "/api/v1/files"
 	}
-	upload := client.FileUpload{Path: path}
-	// Older AstrBot releases overwrite uploads with the same multipart filename.
-	if astrBotBefore(target.Version, "v4.29.0-beta.2") {
-		upload.Filename = legacyUploadName(filepath.Base(path))
-	}
-	result, err := d.Client.UploadFile(ctx, http.MethodPost, endpoint, nil, upload)
+	result, err := d.uploadMultipart(ctx, http.MethodPost, endpoint, nil, client.FileUpload{Path: path})
 	if err != nil {
 		return nil, err
 	}
@@ -219,11 +215,31 @@ func (d *Deps) uploadAttachment(ctx context.Context, path string) (map[string]an
 	if engine.ArgString(attachment, "attachment_id", "") == "" {
 		return nil, fmt.Errorf("upload to %s returned no attachment_id", endpoint)
 	}
-	if upload.Filename != "" {
-		attachment["stored_filename"] = attachment["filename"]
-		attachment["filename"] = filepath.Base(path)
-	}
 	return attachment, nil
+}
+
+// Older AstrBot releases overwrite attachments with the same multipart filename.
+func (d *Deps) uploadMultipart(ctx context.Context, method, endpoint string, query map[string]string, upload client.FileUpload) (any, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid upload endpoint: %w", err)
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	attachment := method == http.MethodPost && (path == "/api/v1/file" || path == "/api/v1/files")
+	if !attachment || !astrBotBefore(d.Client.Target().Version, "v4.29.0-beta.2") {
+		return d.Client.UploadFile(ctx, method, endpoint, query, upload)
+	}
+	original := filepath.Base(upload.Path)
+	upload.Filename = legacyUploadName(original)
+	result, err := d.Client.UploadFile(ctx, method, endpoint, query, upload)
+	if err != nil {
+		return nil, err
+	}
+	if metadata, ok := result.(map[string]any); ok && metadata["attachment_id"] != nil {
+		metadata["stored_filename"] = metadata["filename"]
+		metadata["filename"] = original
+	}
+	return result, nil
 }
 
 func legacyUploadName(filename string) string {

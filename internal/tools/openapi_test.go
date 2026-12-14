@@ -39,6 +39,41 @@ func TestCallOpenAPIQueryNumbers(t *testing.T) {
 	}
 }
 
+func TestCallOpenAPILegacyAttachmentNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer file.Close()
+		fmt.Fprintf(w, `{"status":"ok","data":{"attachment_id":"id","filename":%q}}`, header.Filename)
+	}))
+	defer srv.Close()
+	gate, err := capability.NewGate(capability.ModeFull, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := client.New(srv.URL, time.Second, nil)
+	api.SetTarget(client.Target{BaseURL: srv.URL, Version: "4.28.2"})
+	cat := engine.NewCatalog()
+	registerOpenAPI(cat, &Deps{Client: api, Gate: gate})
+	file := messageFile(t)
+	names := make(map[string]bool)
+	for _, path := range []string{"/api/v1/file", "/api/v1/files", "/api/v1/file/?label=example"} {
+		result, err := cat.Call(t.Context(), gate, nil, "call_openapi", map[string]any{"method": "POST", "path": path, "file_path": file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata := result.(map[string]any)
+		name, _ := metadata["stored_filename"].(string)
+		if metadata["filename"] != filepath.Base(file) || !strings.HasSuffix(name, "_"+filepath.Base(file)) || names[name] {
+			t.Fatalf("unexpected legacy attachment metadata: %v", metadata)
+		}
+		names[name] = true
+	}
+}
+
 func TestCallOpenAPIMultipartAndPluginUpload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plugin.zip")
 	if err := os.WriteFile(path, []byte("contents"), 0600); err != nil {

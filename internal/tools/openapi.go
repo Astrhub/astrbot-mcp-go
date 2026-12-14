@@ -132,7 +132,7 @@ func registerOpenAPI(cat *engine.Catalog, d *Deps) {
 				if validationErr != nil {
 					return nil, &engine.ValidationError{Tool: "call_openapi", Message: validationErr.Error(), InputSchema: callSchema}
 				}
-				res, err = d.Client.UploadFile(ctx, method, path, query, upload)
+				res, err = d.uploadMultipart(ctx, method, path, query, upload)
 			} else {
 				res, err = d.Client.DoJSON(ctx, method, path, query, args["body"], client.RequestOptions{})
 			}

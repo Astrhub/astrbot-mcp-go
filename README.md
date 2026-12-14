@@ -249,7 +249,7 @@ Managed/Hosted 可用 `get_logs(source: "file")` 搜索当前日志和保留的 
 - `image`、`record`、`video` 和 `file` 每段都要在 `attachment_id` 和 `local_path` 中选一个。AstrBot 根据上传文件的 MIME 类型确定附件类型。使用 API Key 上传时需要 `file` 权限。
 - `reply` 需要 `message_id`，还要搭配至少一个其他类型的消息段。`button_interaction` 需要 AstrBot 4.29.4 或更高版本，必填 `callback_data`，可选 `source_message_id`。MCP 会把其他段类型和扩展字段原样交给实例处理。
 - `upload_file` 和 `local_path` 优先使用 `POST /api/v1/file`。如果实例规范只提供兼容的 `POST /api/v1/files`，MCP 就使用该接口。两个接口都不可用时，仍可发送文本和已有附件。
-- AstrBot 4.29.0-beta.2 之前会覆盖同名附件，使用 `upload_file` 或 `local_path` 时，MCP 会给这些版本的上传文件加上唯一前缀。4.26.5 起可以用 `filename` 指定显示名，更早的版本会显示带前缀的存储名。
+- AstrBot 4.29.0-beta.2 之前会覆盖同名附件。使用 `upload_file`、`local_path` 或通过 `call_openapi` 向 `/api/v1/file`、`/api/v1/files` 上传时，MCP 会给这些版本的附件加上唯一前缀。4.26.5 起可以用 `filename` 指定显示名，更早的版本会显示带前缀的存储名。
 
 如果自动上传部分成功后，后续上传或消息发送失败，返回结果中的 `uploaded_attachments` 会列出本次已经上传的附件。每项包含从 0 开始的消息段下标 `part_index` 和 `attachment_id`。重试时可以把对应段的 `local_path` 换成 `attachment_id`，避免重复上传。WebChat 回复流报错或提前结束时也会返回这些回执。
 
