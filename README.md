@@ -42,7 +42,7 @@ Windows PowerShell：
 go install github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp@latest
 ```
 
-要固定版本，可将 `@latest` 换成 `@v1.2.5`。用 `go env GOBIN` 查看安装目录；如果输出为空，程序会安装到 `go env GOPATH` 返回的第一个目录下的 `bin` 子目录，通常是 `~/go/bin`。可在 [pkg.go.dev](https://pkg.go.dev/github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp) 查阅模块文档和版本。
+要固定版本，可将 `@latest` 换成 `@v1.2.6`。用 `go env GOBIN` 查看安装目录；如果输出为空，程序会安装到 `go env GOPATH` 返回的第一个目录下的 `bin` 子目录，通常是 `~/go/bin`。可在 [pkg.go.dev](https://pkg.go.dev/github.com/Astrhub/astrbot-mcp-go/cmd/astrbot-mcp) 查阅模块文档和版本。
 
 `go install` 默认不注入发布标签，因此 `astrbot-mcp version` 显示 `v0.1.0-dev`。运行 `go version -m <可执行文件路径>`，查看 `mod` 行即可确认实际安装的模块版本。
 
