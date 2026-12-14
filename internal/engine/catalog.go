@@ -269,7 +269,7 @@ func matchesJSONType(val any, expected string) bool {
 		case float64:
 			return math.Trunc(n) == n
 		case json.Number:
-			_, ok := jsonInteger(n)
+			_, ok := JSONInteger(n)
 			return ok
 		default:
 			return false
@@ -335,8 +335,8 @@ func ArgString(args map[string]any, key, fallback string) string {
 	return fallback
 }
 
-// JSON Schema accepts integral decimals and exponents without rounding fractional values.
-func jsonInteger(n json.Number) (int, bool) {
+// JSONInteger accepts integral decimals and exponents without rounding fractional values.
+func JSONInteger(n json.Number) (int, bool) {
 	value, err := n.Int64()
 	if err != nil {
 		exact, ok := new(big.Rat).SetString(n.String())
@@ -362,7 +362,7 @@ func ArgInt(args map[string]any, key string, fallback int) int {
 	case float64:
 		return int(n)
 	case json.Number:
-		if i, ok := jsonInteger(n); ok {
+		if i, ok := JSONInteger(n); ok {
 			return i
 		}
 	}

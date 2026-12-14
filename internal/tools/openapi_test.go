@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,28 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
 )
+
+func TestCallOpenAPIQueryNumbers(t *testing.T) {
+	call := messageCaller(t, capability.ModeAudit, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("days") != "3" || query.Get("id") != "9007199254740993" || query.Get("ratio") != "1.25e-1" || query.Get("label") != "3.0" {
+			t.Errorf("unexpected query: %s", r.URL)
+		}
+		fmt.Fprint(w, `{"status":"ok"}`)
+	})
+	for _, days := range []json.Number{"3", "3.0", "3e0"} {
+		_, err := call("call_openapi", map[string]any{
+			"method": "GET", "path": "/api/v1/stats/provider-tokens",
+			"query": map[string]any{
+				"days": days, "id": json.Number("9007199254740993"),
+				"ratio": json.Number("1.25e-1"), "label": "3.0",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestCallOpenAPIMultipartAndPluginUpload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plugin.zip")

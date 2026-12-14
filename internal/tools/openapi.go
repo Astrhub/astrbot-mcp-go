@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -115,6 +116,11 @@ func registerOpenAPI(cat *engine.Catalog, d *Deps) {
 
 			query := map[string]string{}
 			for k, v := range engine.ArgMap(args, "query") {
+				if number, ok := v.(json.Number); ok {
+					if i, integral := engine.JSONInteger(number); integral {
+						v = i
+					}
+				}
 				if v != nil {
 					query[k] = fmt.Sprint(v)
 				}
