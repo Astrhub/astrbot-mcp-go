@@ -77,3 +77,48 @@ func TestUploadReceiptsOnSendFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestDashboardUploadFailureReturnsSession(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/stats/versions":
+			fmt.Fprint(w, `{"astrbot_version":"4.30.4"}`)
+		case "/api/v1/stats/start-time":
+			fmt.Fprint(w, `{"start_time":1234}`)
+		case "/api/v1/openapi.json":
+			fmt.Fprint(w, `{"openapi":"3.1.0","paths":{"/api/v1/file":{"post":{}},"/api/v1/chat/sessions/new":{"get":{}},"/api/v1/chat":{"post":{}}}}`)
+		case "/api/v1/chat/sessions/new":
+			fmt.Fprint(w, `{"status":"ok","data":{"session_id":"created"}}`)
+		case "/api/v1/file":
+			fmt.Fprint(w, `{"status":"ok","data":{"attachment_id":"first"}}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+	rt := testRuntime(t)
+	ctx := t.Context()
+	if _, err := rt.ConnectAttach(ctx, map[string]any{"url": srv.URL, "capability_mode": "full"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	local := map[string]any{"type": "file", "local_path": path}
+	missing := map[string]any{"type": "file", "local_path": path + ".missing"}
+	for _, parts := range [][]any{{missing}, {local, missing}} {
+		out := resultOrError(rt.callTool(ctx, "chat_with_astrbot", map[string]any{"message": parts}))
+		var body map[string]any
+		if err := json.Unmarshal([]byte(firstText(out)), &body); err != nil || !out.IsError || body["session_id"] != "created" {
+			t.Fatalf("missing session ID: %s, %v", firstText(out), err)
+		}
+		var want any
+		if len(parts) == 2 {
+			want = []any{map[string]any{"part_index": 0.0, "attachment_id": "first"}}
+		}
+		if !reflect.DeepEqual(body["uploaded_attachments"], want) {
+			t.Errorf("unexpected receipts: %v", body)
+		}
+	}
+}

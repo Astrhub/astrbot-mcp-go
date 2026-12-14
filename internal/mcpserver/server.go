@@ -642,7 +642,12 @@ func errorResult(err error) *mcp.CallToolResult {
 	}
 	var messageErr *tools.MessageError
 	if errors.As(err, &messageErr) {
-		payload["uploaded_attachments"] = messageErr.Uploads
+		if messageErr.SessionID != "" {
+			payload["session_id"] = messageErr.SessionID
+		}
+		if len(messageErr.Uploads) > 0 {
+			payload["uploaded_attachments"] = messageErr.Uploads
+		}
 	}
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {

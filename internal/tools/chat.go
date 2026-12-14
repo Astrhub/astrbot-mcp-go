@@ -81,7 +81,7 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 
 			msg, err := d.prepareMessage(ctx, args)
 			if err != nil {
-				return nil, err
+				return nil, msg.sendError(sessionID, err)
 			}
 			payload["message"] = msg.content
 			timeoutSec := min(max(engine.ArgInt(args, "timeout_sec", 90), 5), 300)
@@ -160,7 +160,7 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 
 			timedOut := errors.Is(err, context.DeadlineExceeded)
 			if err != nil && !timedOut {
-				return nil, msg.withReceipts(err)
+				return nil, msg.sendError(sessionID, err)
 			}
 
 			result := map[string]any{
@@ -325,13 +325,13 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			msg, err := d.prepareMessage(ctx, args)
 			if err != nil {
-				return nil, err
+				return nil, msg.sendError("", err)
 			}
 			result, err := d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/im/messages", nil, map[string]any{
 				"umo":     engine.ArgString(args, "umo", ""),
 				"message": msg.content,
 			}, client.RequestOptions{})
-			return result, msg.withReceipts(err)
+			return result, msg.sendError("", err)
 		},
 	})
 }

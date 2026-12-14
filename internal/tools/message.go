@@ -132,10 +132,11 @@ type UploadReceipt struct {
 	AttachmentID string `json:"attachment_id"`
 }
 
-// MessageError preserves confirmed uploads when a later operation fails.
+// MessageError preserves confirmed uploads and the session for a retry.
 type MessageError struct {
-	Uploads []UploadReceipt
-	cause   error
+	SessionID string
+	Uploads   []UploadReceipt
+	cause     error
 }
 
 func (e *MessageError) Error() string { return e.cause.Error() }
@@ -146,11 +147,11 @@ type preparedMessage struct {
 	uploads []UploadReceipt
 }
 
-func (m preparedMessage) withReceipts(err error) error {
-	if err == nil || len(m.uploads) == 0 {
+func (m preparedMessage) sendError(sessionID string, err error) error {
+	if err == nil || (sessionID == "" && len(m.uploads) == 0) {
 		return err
 	}
-	return &MessageError{Uploads: m.uploads, cause: err}
+	return &MessageError{SessionID: sessionID, Uploads: m.uploads, cause: err}
 }
 
 // prepareMessage resolves local paths only after validation of the whole message.
@@ -171,7 +172,7 @@ func (d *Deps) prepareMessage(ctx context.Context, args map[string]any) (prepare
 		}
 		attachment, err := d.uploadAttachment(ctx, path)
 		if err != nil {
-			return preparedMessage{}, message.withReceipts(fmt.Errorf("message[%d]: %w", i, err))
+			return message, fmt.Errorf("message[%d]: %w", i, err)
 		}
 		id := engine.ArgString(attachment, "attachment_id", "")
 		message.uploads = append(message.uploads, UploadReceipt{PartIndex: i, AttachmentID: id})
