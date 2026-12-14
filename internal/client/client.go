@@ -75,10 +75,24 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	if first.Body == nil {
 		return nil
 	}
-	if req.Method != first.Method || req.URL.Scheme != first.URL.Scheme || !strings.EqualFold(req.URL.Host, first.URL.Host) {
+	if req.Method != first.Method || req.URL.Scheme != first.URL.Scheme ||
+		!strings.EqualFold(req.URL.Hostname(), first.URL.Hostname()) || effectivePort(req.URL) != effectivePort(first.URL) {
 		return http.ErrUseLastResponse
 	}
 	return nil
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch u.Scheme {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 func rejectUnfollowedRedirect(req *http.Request, resp *http.Response, path string) error {
