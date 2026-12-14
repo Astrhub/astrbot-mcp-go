@@ -20,7 +20,7 @@ import (
 func TestCallOpenAPIQueryNumbers(t *testing.T) {
 	call := messageCaller(t, capability.ModeAudit, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		if query.Get("days") != "3" || query.Get("id") != "9007199254740993" || query.Get("ratio") != "1.25e-1" || query.Get("label") != "3.0" {
+		if query.Get("days") != "3" || query.Get("id") != "9007199254740993" || query.Get("ratio") != "1.25e-1" || query.Get("label") != "3.0" || query.Get("large") != "1e1000000" {
 			t.Errorf("unexpected query: %s", r.URL)
 		}
 		fmt.Fprint(w, `{"status":"ok"}`)
@@ -29,7 +29,7 @@ func TestCallOpenAPIQueryNumbers(t *testing.T) {
 		_, err := call("call_openapi", map[string]any{
 			"method": "GET", "path": "/api/v1/stats/provider-tokens",
 			"query": map[string]any{
-				"days": days, "id": json.Number("9007199254740993"),
+				"days": days, "id": json.Number("9007199254740993"), "large": json.Number("1e1000000"),
 				"ratio": json.Number("1.25e-1"), "label": "3.0",
 			},
 		})

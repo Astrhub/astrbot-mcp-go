@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
@@ -337,15 +337,39 @@ func ArgString(args map[string]any, key, fallback string) string {
 
 // JSONInteger accepts integral decimals and exponents without rounding fractional values.
 func JSONInteger(n json.Number) (int, bool) {
-	value, err := n.Int64()
-	if err != nil {
-		exact, ok := new(big.Rat).SetString(n.String())
-		if !ok || !exact.IsInt() || !exact.Num().IsInt64() {
+	raw := n.String()
+	if !strings.ContainsAny(raw, ".eE") {
+		value, err := strconv.Atoi(raw)
+		return value, err == nil
+	}
+
+	// Work on decimal digits so the exponent cannot force a large allocation.
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(raw), "e")
+	mantissa, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return 0, true
+	}
+	power := 0
+	if hasExponent {
+		var err error
+		power, err = strconv.Atoi(exponent)
+		if err != nil || power < -len(whole) || power > len(fraction)+19 {
 			return 0, false
 		}
-		value = exact.Num().Int64()
 	}
-	return int(value), int64(int(value)) == value
+	significant := strings.TrimRight(digits, "0")
+	width := len(digits) + power - len(fraction)
+	if width < len(significant) || width > 19 {
+		return 0, false
+	}
+	integer := significant + strings.Repeat("0", width-len(significant))
+	if negative {
+		integer = "-" + integer
+	}
+	value, err := strconv.Atoi(integer)
+	return value, err == nil
 }
 
 // ArgInt reads an optional integer argument.
