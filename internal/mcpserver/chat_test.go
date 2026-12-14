@@ -61,8 +61,11 @@ func TestChatWithPartialUploadSupport(t *testing.T) {
 	}{
 		{"4.26.0", `"/api/v1/file":{"get":{}}`, false, false},
 		{"4.28.2", `"/api/v1/files":{"post":{}}`, true, true},
+		{"4.29.0-alpha.1", `"/api/v1/files":{"post":{}}`, true, true},
 		{"4.29.0-beta.1", `"/api/v1/files":{"post":{}}`, true, true},
+		{"v4.29.0-beta.1+build.9", `"/api/v1/files":{"post":{}}`, true, true},
 		{"4.29.0-beta.2", `"/api/v1/files":{"post":{}}`, true, false},
+		{"4.29.0-beta.10", `"/api/v1/files":{"post":{}}`, true, false},
 		{"4.30.4", `"/api/v1/file":{"post":{"parameters":[{"in":"query","name":"owner","required":true}]}},"/api/v1/files":{"post":{}}`, true, false},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
@@ -151,7 +154,14 @@ func TestChatWithPartialUploadSupport(t *testing.T) {
 }
 
 func TestFlatMessagePreservesIDsAndChecksButtonSupport(t *testing.T) {
-	for _, version := range []string{"4.29.3", "v4.29.4"} {
+	for version, supported := range map[string]bool{
+		"4.29.3":               false,
+		"4.29.4-beta.1":        false,
+		"v4.29.4-rc.1+build.2": false,
+		"v4.29.4":              true,
+		"4.29.4+build.1":       true,
+		"4.30.0-alpha.1":       true,
+	} {
 		t.Run(version, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -168,7 +178,7 @@ func TestFlatMessagePreservesIDsAndChecksButtonSupport(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Message) != 2 || string(body.Message[0]["message_id"]) != "9007199254740993" {
 						t.Errorf("incorrect message: %v, %v", body, err)
 					}
-					if version == "4.29.3" {
+					if !supported {
 						t.Error("unsupported button reached AstrBot")
 					}
 					fmt.Fprint(w, `{"status":"ok"}`)
@@ -202,7 +212,7 @@ func TestFlatMessagePreservesIDsAndChecksButtonSupport(t *testing.T) {
 					map[string]any{"type": "button_interaction", "callback_data": "token"},
 				},
 			})
-			if out.IsError != (version == "4.29.3") || out.IsError && !strings.Contains(firstText(out), "4.29.4") {
+			if out.IsError == supported || out.IsError && !strings.Contains(firstText(out), "4.29.4") {
 				t.Fatalf("unexpected button result: %s", firstText(out))
 			}
 		})

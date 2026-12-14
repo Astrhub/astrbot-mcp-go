@@ -4,6 +4,7 @@ go 1.26.10
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	golang.org/x/mod v0.33.0
 	golang.org/x/sys v0.50.0
 )
 

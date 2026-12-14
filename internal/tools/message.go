@@ -13,6 +13,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
+	"golang.org/x/mod/semver"
 )
 
 func messageSchema() map[string]any {
@@ -110,7 +111,7 @@ func validatePart(kind string, part map[string]any, version string) error {
 			return fmt.Errorf("button_interaction requires callback_data")
 		}
 		// Older WebChat parsers silently drop button interactions from mixed messages.
-		if astrBot4Before(version, 29, 4) {
+		if astrBotBefore(version, "v4.29.4") {
 			return fmt.Errorf("button_interaction requires AstrBot 4.29.4 or newer, connected to %s", version)
 		}
 	}
@@ -120,10 +121,9 @@ func validatePart(kind string, part map[string]any, version string) error {
 	return nil
 }
 
-func astrBot4Before(version string, minor, patch int) bool {
-	var currentMinor, currentPatch int
-	_, err := fmt.Sscanf(strings.TrimPrefix(version, "v"), "4.%d.%d", &currentMinor, &currentPatch)
-	return err == nil && (currentMinor < minor || currentMinor == minor && currentPatch < patch)
+func astrBotBefore(version, minimum string) bool {
+	tag := "v" + strings.TrimPrefix(version, "v")
+	return semver.IsValid(tag) && semver.Compare(tag, minimum) < 0
 }
 
 // UploadReceipt identifies the attachment created for a zero-based message part.
@@ -206,8 +206,8 @@ func (d *Deps) uploadAttachment(ctx context.Context, path string) (map[string]an
 		endpoint = "/api/v1/files"
 	}
 	upload := client.FileUpload{Path: path}
-	// Through 4.29.0-beta.1 AstrBot overwrites uploads with the same multipart filename.
-	if astrBot4Before(target.Version, 29, 0) || strings.TrimPrefix(target.Version, "v") == "4.29.0-beta.1" {
+	// Older AstrBot releases overwrite uploads with the same multipart filename.
+	if astrBotBefore(target.Version, "v4.29.0-beta.2") {
 		upload.Filename = legacyUploadName(filepath.Base(path))
 	}
 	result, err := d.Client.UploadFile(ctx, http.MethodPost, endpoint, nil, upload)
