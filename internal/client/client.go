@@ -59,10 +59,34 @@ func New(baseURL string, timeout time.Duration, authMgr *auth.Manager) *Client {
 		target:  Target{BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Auth: authMgr},
 		timeout: timeout,
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Timeout:       timeout,
+			CheckRedirect: checkRedirect,
 		},
-		streamHTTP: &http.Client{},
+		streamHTTP: &http.Client{CheckRedirect: checkRedirect},
 	}
+}
+
+// Requests carrying messages or files may only be replayed on the original instance.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	first := via[0]
+	if first.Body == nil {
+		return nil
+	}
+	if req.Method != first.Method || req.URL.Scheme != first.URL.Scheme || !strings.EqualFold(req.URL.Host, first.URL.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+func rejectUnfollowedRedirect(req *http.Request, resp *http.Response, path string) error {
+	if req.Body == nil || resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return nil
+	}
+	resp.Body.Close()
+	return &APIError{StatusCode: resp.StatusCode, Path: path, Message: "request redirect was not followed"}
 }
 
 // BaseURL returns the configured AstrBot base URL.
@@ -181,11 +205,7 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 	if body != nil {
 		payload.newReader = func() io.Reader { return bytes.NewReader(body) }
 	}
-	hc := c.httpClient
-	if opts.Timeout > 0 && opts.Timeout != c.timeout {
-		hc = &http.Client{Timeout: opts.Timeout}
-	}
-	return c.doRaw(ctx, hc, method, path, query, payload, opts)
+	return c.doRaw(ctx, method, path, query, payload, opts)
 }
 
 // Each authentication attempt reads the payload from the start.
@@ -195,7 +215,7 @@ type requestBody struct {
 	newReader   func() io.Reader
 }
 
-func (c *Client) doRaw(ctx context.Context, hc *http.Client, method, path string, query map[string]string, body requestBody, opts RequestOptions) (int, http.Header, []byte, error) {
+func (c *Client) doRaw(ctx context.Context, method, path string, query map[string]string, body requestBody, opts RequestOptions) (int, http.Header, []byte, error) {
 	target := c.Target()
 	if target.Quart {
 		legacy, ok := quartReads[path]
@@ -212,6 +232,12 @@ func (c *Client) doRaw(ctx context.Context, hc *http.Client, method, path string
 		return 0, nil, nil, err
 	}
 
+	hc := c.httpClient
+	if opts.Timeout > 0 && opts.Timeout != c.timeout {
+		custom := *hc
+		custom.Timeout = opts.Timeout
+		hc = &custom
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		var reader io.Reader
 		if body.newReader != nil {
@@ -245,6 +271,9 @@ func (c *Client) doRaw(ctx context.Context, hc *http.Client, method, path string
 		resp, err := hc.Do(req)
 		if err != nil {
 			return 0, nil, nil, fmt.Errorf("request %s %s failed: %w", method, path, err)
+		}
+		if err := rejectUnfollowedRedirect(req, resp, path); err != nil {
+			return 0, nil, nil, err
 		}
 		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		resp.Body.Close()
@@ -341,6 +370,9 @@ func (c *Client) StreamSSE(ctx context.Context, method, path string, query map[s
 		resp, err := c.streamHTTP.Do(req)
 		if err != nil {
 			return fmt.Errorf("SSE %s %s failed: %w", method, path, err)
+		}
+		if err := rejectUnfollowedRedirect(req, resp, path); err != nil {
+			return err
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && target.Auth != nil {
