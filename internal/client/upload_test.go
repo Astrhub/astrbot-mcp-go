@@ -75,7 +75,11 @@ func TestUploadRedirects(t *testing.T) {
 }
 
 func TestUploadFileReplaysMultipartAfterRefresh(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "示例.png")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	path := filepath.Join(tmp, "示例.png")
 	if err := os.WriteFile(path, []byte("payload"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +99,9 @@ func TestUploadFileReplaysMultipartAfterRefresh(t *testing.T) {
 		}
 		switch r.Header.Get("Authorization") {
 		case "Bearer token1":
+			if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
+				t.Error(err)
+			}
 			w.WriteHeader(http.StatusUnauthorized)
 		case "Bearer token2":
 			fmt.Fprint(w, `{"status":"ok","data":{"attachment_id":"new"}}`)
@@ -117,6 +124,9 @@ func TestUploadFileReplaysMultipartAfterRefresh(t *testing.T) {
 	out, err := api.UploadFile(t.Context(), http.MethodPost, "/api/v1/file", nil, FileUpload{Path: path})
 	if err != nil || tokens != 2 || out.(map[string]any)["attachment_id"] != "new" {
 		t.Fatalf("unexpected result: tokens=%d, out=%v, err=%v", tokens, out, err)
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Errorf("unexpected files after upload: %v, %v", entries, err)
 	}
 }
 

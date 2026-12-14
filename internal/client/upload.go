@@ -1,8 +1,8 @@
 package client
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -23,8 +23,8 @@ type FileUpload struct {
 	Fields    map[string]string
 }
 
-// UploadFile streams one multipart request and decodes the AstrBot response.
-func (c *Client) UploadFile(ctx context.Context, method, path string, query map[string]string, upload FileUpload) (any, error) {
+// UploadFile replays the same multipart bytes across redirects and authentication refreshes.
+func (c *Client) UploadFile(ctx context.Context, method, path string, query map[string]string, upload FileUpload) (result any, err error) {
 	info, err := os.Stat(upload.Path)
 	if err != nil {
 		return nil, fmt.Errorf("stat upload file: %w", err)
@@ -32,13 +32,17 @@ func (c *Client) UploadFile(ctx context.Context, method, path string, query map[
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("upload path %q must be a regular file", upload.Path)
 	}
-	file, err := os.Open(upload.Path)
+	snapshot, err := os.CreateTemp("", "astrbot-mcp-upload-*")
 	if err != nil {
-		return nil, fmt.Errorf("open upload file: %w", err)
+		return nil, fmt.Errorf("create upload snapshot: %w", err)
 	}
-	defer file.Close()
+	defer func() {
+		if cleanupErr := errors.Join(snapshot.Close(), os.Remove(snapshot.Name())); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("clean up upload snapshot: %w", cleanupErr))
+		}
+	}()
 
-	body, err := upload.multipartBody(file, info.Size())
+	body, err := upload.multipartBody(snapshot, info.Size())
 	if err != nil {
 		return nil, fmt.Errorf("prepare multipart upload: %w", err)
 	}
@@ -64,7 +68,7 @@ func checkUploadRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func (upload FileUpload) multipartBody(file *os.File, size int64) (requestBody, error) {
+func (upload FileUpload) multipartBody(snapshot *os.File, size int64) (requestBody, error) {
 	if upload.FieldName == "" {
 		upload.FieldName = "file"
 	}
@@ -76,8 +80,7 @@ func (upload FileUpload) multipartBody(file *os.File, size int64) (requestBody, 
 		return requestBody{}, fmt.Errorf("multipart field and file names cannot contain line breaks")
 	}
 
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
+	writer := multipart.NewWriter(snapshot)
 	for key, value := range upload.Fields {
 		if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") || key == upload.FieldName {
 			return requestBody{}, fmt.Errorf("invalid or duplicate multipart field %q", key)
@@ -86,6 +89,12 @@ func (upload FileUpload) multipartBody(file *os.File, size int64) (requestBody, 
 			return requestBody{}, err
 		}
 	}
+
+	file, err := os.Open(upload.Path)
+	if err != nil {
+		return requestBody{}, fmt.Errorf("open upload file: %w", err)
+	}
+	defer file.Close()
 
 	// AstrBot uses the file part's MIME type to classify media attachments.
 	contentType := mime.TypeByExtension(filepath.Ext(filename))
@@ -100,24 +109,25 @@ func (upload FileUpload) multipartBody(file *os.File, size int64) (requestBody, 
 	headers := make(textproto.MIMEHeader)
 	headers.Set("Content-Disposition", multipart.FileContentDisposition(upload.FieldName, filename))
 	headers.Set("Content-Type", contentType)
-	if _, err := writer.CreatePart(headers); err != nil {
+	part, err := writer.CreatePart(headers)
+	if err != nil {
 		return requestBody{}, err
 	}
-	// Buffer only the form framing and insert the file stream before the final boundary.
-	offset := buf.Len()
+	if _, err := io.CopyN(part, file, size); err != nil {
+		return requestBody{}, fmt.Errorf("copy upload file: %w", err)
+	}
 	if err := writer.Close(); err != nil {
 		return requestBody{}, err
 	}
-	framing := buf.Bytes()
+	length, err := snapshot.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return requestBody{}, err
+	}
 	return requestBody{
 		contentType: writer.FormDataContentType(),
-		length:      int64(len(framing)) + size,
+		length:      length,
 		newReader: func() io.Reader {
-			return io.MultiReader(
-				bytes.NewReader(framing[:offset]),
-				io.NewSectionReader(file, 0, size),
-				bytes.NewReader(framing[offset:]),
-			)
+			return io.NewSectionReader(snapshot, 0, length)
 		},
 	}, nil
 }
