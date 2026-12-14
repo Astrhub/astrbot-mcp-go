@@ -15,6 +15,44 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestChatIntegerArguments(t *testing.T) {
+	def, _ := testRuntime(t).current().catalog.Get("chat_with_astrbot")
+	for _, tc := range []struct {
+		input string
+		want  int64
+		valid bool
+	}{
+		{"5", 5, true},
+		{"5.0", 5, true},
+		{"5e0", 5, true},
+		{"50e-1", 5, true},
+		{"9007199254740993", 9007199254740993, true},
+		{"9007199254740993.0", 9007199254740993, true},
+		{"5.00000000000000001", 90, false},
+		{"5e-1", 90, false},
+		{"9223372036854775808", 90, false},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			var req mcp.CallToolRequest
+			raw := fmt.Sprintf(`{"name":"call_tool","arguments":{"name":"chat_with_astrbot","arguments":{"message":"/help","timeout_sec":%s}}}`, tc.input)
+			if err := json.Unmarshal([]byte(raw), &req.Params); err != nil {
+				t.Fatal(err)
+			}
+			args, err := decodeArgs(&req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			params := engine.ArgMap(args, "arguments")
+			if err := engine.ValidateArgs(def, params); (err == nil) != tc.valid {
+				t.Fatalf("unexpected validation result: %v", err)
+			}
+			if got := engine.ArgInt(params, "timeout_sec", 90); int64(got) != tc.want {
+				t.Errorf("timeout_sec = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestChatWithPartialUploadSupport(t *testing.T) {
 	for _, tc := range []struct {
 		version, routes string
