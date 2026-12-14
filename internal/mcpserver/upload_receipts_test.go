@@ -44,6 +44,10 @@ func TestUploadReceiptsOnSendFailure(t *testing.T) {
 	if err := os.WriteFile(path, []byte("notes"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	_, err := rt.callTool(ctx, "chat_with_astrbot", map[string]any{"message": "/help"})
+	if err == nil || !strings.Contains(err.Error(), "missing GET /api/v1/chat/sessions/new") {
+		t.Fatalf("expected a missing session route error, got %v", err)
+	}
 	want := []any{map[string]any{"part_index": 1.0, "attachment_id": "new"}}
 	for name, args := range map[string]map[string]any{
 		"send_im_message":   {"umo": "mock:FriendMessage:123"},

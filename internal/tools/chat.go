@@ -54,39 +54,20 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		}, []string{"message"}),
 		Validate: d.validateChat,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			msg, err := d.prepareMessage(ctx, args)
-			if err != nil {
-				return nil, err
-			}
 			sessionID := engine.ArgString(args, "session_id", "")
 			platformID := engine.ArgString(args, "platform_id", "webchat")
-			timeoutSec := engine.ArgInt(args, "timeout_sec", 90)
-			if timeoutSec < 5 {
-				timeoutSec = 5
-			}
-			if timeoutSec > 300 {
-				timeoutSec = 300
-			}
-
 			payload := map[string]any{
-				"message":          msg.content,
 				"enable_streaming": engine.ArgBool(args, "enable_streaming", true),
 			}
 			// API keys create the session in /chat under the caller's username.
 			if d.usesAPIKey() {
 				payload["username"] = engine.ArgString(args, "username", "")
 			} else if sessionID == "" {
-				created, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/chat/sessions/new", map[string]string{
-					"platform_id": platformID,
-				}, nil, client.RequestOptions{})
+				id, err := d.createDashboardSession(ctx, platformID, args["message"])
 				if err != nil {
-					return nil, msg.withReceipts(fmt.Errorf("create WebChat session: %w", err))
+					return nil, err
 				}
-				session, _ := created.(map[string]any)
-				sessionID = engine.ArgString(session, "session_id", "")
-				if sessionID == "" {
-					return nil, msg.withReceipts(fmt.Errorf("create WebChat session: missing session_id"))
-				}
+				sessionID = id
 			}
 			if sessionID != "" {
 				payload["session_id"] = sessionID
@@ -98,6 +79,12 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 				payload["platform_id"] = platformID
 			}
 
+			msg, err := d.prepareMessage(ctx, args)
+			if err != nil {
+				return nil, err
+			}
+			payload["message"] = msg.content
+			timeoutSec := min(max(engine.ArgInt(args, "timeout_sec", 90), 5), 300)
 			streamCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 			defer cancel()
 
@@ -359,4 +346,34 @@ func (d *Deps) validateChat(args map[string]any) error {
 		return fmt.Errorf("username is required for WebChat with an API Key")
 	}
 	return d.validateMessage(args)
+}
+
+func (d *Deps) createDashboardSession(ctx context.Context, platformID string, message any) (string, error) {
+	if err := d.requireAction("chat_with_astrbot", "new_dashboard_session"); err != nil {
+		return "", err
+	}
+	// Check local upload permission before creating a persistent session.
+	parts, _ := message.([]any)
+	for _, raw := range parts {
+		if !engine.ArgHas(raw.(map[string]any), "local_path") {
+			continue
+		}
+		if err := d.requireUpload(); err != nil {
+			return "", err
+		}
+		break
+	}
+
+	created, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/chat/sessions/new", map[string]string{
+		"platform_id": platformID,
+	}, nil, client.RequestOptions{})
+	if err != nil {
+		return "", fmt.Errorf("create WebChat session: %w", err)
+	}
+	session, _ := created.(map[string]any)
+	id := engine.ArgString(session, "session_id", "")
+	if id == "" {
+		return "", fmt.Errorf("create WebChat session: missing session_id")
+	}
+	return id, nil
 }

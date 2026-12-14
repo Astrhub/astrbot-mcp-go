@@ -186,14 +186,21 @@ func (d *Deps) prepareMessage(ctx context.Context, args map[string]any) (prepare
 	return message, nil
 }
 
-func (d *Deps) uploadAttachment(ctx context.Context, path string) (map[string]any, error) {
+func (d *Deps) requireUpload() error {
 	if err := d.Gate.Require(capability.ModeFull, "upload_file"); err != nil {
+		return err
+	}
+	if reason := d.Client.Target().ToolChecks["upload_file"]; reason != "" {
+		return &engine.UnavailableError{Tool: "upload_file", Reason: reason}
+	}
+	return nil
+}
+
+func (d *Deps) uploadAttachment(ctx context.Context, path string) (map[string]any, error) {
+	if err := d.requireUpload(); err != nil {
 		return nil, err
 	}
 	target := d.Client.Target()
-	if reason := target.ToolChecks["upload_file"]; reason != "" {
-		return nil, &engine.UnavailableError{Tool: "upload_file", Reason: reason}
-	}
 	endpoint := "/api/v1/file"
 	if target.UnavailableActions["upload_file"]["file"] != "" {
 		endpoint = "/api/v1/files"

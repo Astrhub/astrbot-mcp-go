@@ -212,6 +212,8 @@ Managed/Hosted 可用 `get_logs(source: "file")` 搜索当前日志和保留的 
 
 `chat_with_astrbot` 和 `send_im_message` 的 `message` 既接受原来的纯文本或命令，也接受按发送顺序排列的消息段数组。WebChat 需要 `dev` 或 `full` 档，使用 API Key 时还要传入会话所属的 `username`。主动推送 IM 消息和读取本地文件上传都需要 `full` 档。
 
+使用 Dashboard 登录时，如果省略 `session_id`，MCP 会先创建 WebChat 会话，成功后再上传附件。如果实例缺少创建会话的接口，可以传入已有的 `session_id`。使用 API Key 时，AstrBot 会在处理聊天请求时按 `username` 创建新会话。
+
 下面的 `call_tool` 请求会把 MCP 所在机器上的图片上传到当前 AstrBot 实例，再把文字和图片作为一条 IM 消息发给指定的 `umo`。
 
 ```json

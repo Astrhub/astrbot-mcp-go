@@ -178,6 +178,55 @@ func TestMessageLocalFilesRequireFullMode(t *testing.T) {
 	}
 }
 
+func TestDashboardSessionBeforeUpload(t *testing.T) {
+	path := messageFile(t)
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{"missing route", 404, "", "HTTP 404"},
+		{"missing ID", 200, `{"status":"ok","data":{}}`, "missing session_id"},
+		{"success", 200, `{"status":"ok","data":{"session_id":"new-session"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests []string
+			call := messageCaller(t, capability.ModeFull, func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.URL.Path)
+				switch r.URL.Path {
+				case "/api/v1/chat/sessions/new":
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				case "/api/v1/file":
+					fmt.Fprint(w, `{"status":"ok","data":{"attachment_id":"new-file"}}`)
+				case "/api/v1/chat":
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["session_id"] != "new-session" {
+						t.Errorf("unexpected chat: %v, %v", body, err)
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "data: {\"type\":\"end\"}\n\n")
+				}
+			})
+			parts := []any{map[string]any{"type": "file", "local_path": path}}
+			_, err := call("chat_with_astrbot", map[string]any{"message": parts})
+			want := []string{"/api/v1/chat/sessions/new"}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, "/api/v1/file", "/api/v1/chat")
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want %q, got %v", tc.wantErr, err)
+			}
+			if !reflect.DeepEqual(requests, want) {
+				t.Fatalf("got requests %v, want %v", requests, want)
+			}
+		})
+	}
+}
+
 func TestMessagePartialUploadPreservesReceipts(t *testing.T) {
 	call := messageCaller(t, capability.ModeFull, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/file" {
