@@ -253,7 +253,9 @@ Managed/Hosted 可用 `get_logs(source: "file")` 搜索当前日志和保留的 
 
 如果自动上传部分成功后，后续上传或消息发送失败，返回结果中的 `uploaded_attachments` 会列出本次已经上传的附件。每项包含从 0 开始的消息段下标 `part_index` 和 `attachment_id`。重试时可以把对应段的 `local_path` 换成 `attachment_id`，避免重复上传。WebChat 回复流报错或提前结束时也会返回这些回执。
 
-MCP 会先把每次上传的表单写入系统临时目录，认证刷新或同源重定向时会重发相同的内容。临时目录需要容纳本次上传的文件和表单字段，请求结束后 MCP 会删除临时文件。
+MCP 会先把上传表单写入系统临时目录，目录需要容纳本次上传的文件和表单字段。认证刷新后，或收到保留请求方法的同源 307、308 重定向时，MCP 会重发相同的内容。如果上传接口返回 301、302、303 或跨站重定向，MCP 会停止上传并报错。
+
+请求结束后，MCP 会删除临时文件。如果清理失败，MCP 会把警告写到标准错误输出，并保留远端返回的上传结果。
 
 要直接调用上传接口，可在 `call_openapi` 中使用 `POST`、`PUT` 或 `PATCH`，传入 `file_path` 和可选的 `file_field`（默认 `file`）。`form_fields` 用于补充字符串表单字段，不能同时传 JSON `body`。每次请求上传一个文件。如果实例支持分片接口，可用 `file_field: "chunk"` 和 `form_fields` 中的 `upload_id`、`chunk_index` 上传准备好的分片。
 
