@@ -65,6 +65,10 @@ var fastAPIRoutes = map[string][]string{
 
 // Actions are independently discoverable, but all routes for a selected action must exist.
 var fastAPIActions = map[string]map[string][]string{
+	"upload_file": {
+		"file":  {"POST /file"},
+		"files": {"POST /files"},
+	},
 	"reload_plugin": {
 		"loaded": {"POST /plugins/{plugin_id}/reload"},
 		"failed": {"POST /plugins/failed/{plugin_id}/reload"},
@@ -146,6 +150,11 @@ func FastAPIChecks(ops map[string][]string, processOutput bool) (map[string]stri
 		if len(reasons) == len(actions) {
 			slices.Sort(reasons)
 			checks[name] = strings.Join(reasons, "; ")
+		}
+	}
+	if reason := checks["upload_file"]; reason != "" {
+		for _, name := range []string{"chat_with_astrbot", "send_im_message"} {
+			unavailable[name] = map[string]string{"local_path": reason}
 		}
 	}
 	// Live capture extends the history window; by itself it cannot serve get_logs.

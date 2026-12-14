@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -596,7 +597,10 @@ func decodeArgs(req *mcp.CallToolRequest) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 	var args map[string]any
-	if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+	// Preserve numeric message IDs that exceed the precision of float64.
+	decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+	decoder.UseNumber()
+	if err := decoder.Decode(&args); err != nil {
 		return nil, fmt.Errorf("invalid JSON tool arguments: %w", err)
 	}
 	if args == nil {

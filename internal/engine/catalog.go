@@ -32,6 +32,7 @@ type ToolDef struct {
 	Keywords        []string
 	RequiresBackend bool
 	InputSchema     map[string]any
+	Validate        func(args map[string]any) error
 	Handler         func(ctx context.Context, args map[string]any) (any, error)
 }
 
@@ -185,7 +186,7 @@ func (c *Catalog) Call(
 	return def.Handler(ctx, args)
 }
 
-// ValidateArgs checks required keys, basic JSON Schema types, and enums.
+// ValidateArgs checks the schema and tool-specific constraints before loading a backend.
 func ValidateArgs(def ToolDef, args map[string]any) error {
 	schema := def.InputSchema
 	if schema == nil {
@@ -242,6 +243,11 @@ func ValidateArgs(def ToolDef, args map[string]any) error {
 					InputSchema: schema,
 				}
 			}
+		}
+	}
+	if def.Validate != nil {
+		if err := def.Validate(args); err != nil {
+			return &ValidationError{Tool: def.Name, Message: err.Error(), InputSchema: schema}
 		}
 	}
 	return nil

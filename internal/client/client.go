@@ -8,11 +8,8 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +93,10 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query map[stri
 		return nil, err
 	}
 
+	return decodeResponse(status, raw, path, opts.RawEnvelope)
+}
+
+func decodeResponse(status int, raw []byte, path string, rawEnvelope bool) (any, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		if status >= 400 {
@@ -126,7 +127,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query map[stri
 					Path:       path,
 				}
 			}
-			if !opts.RawEnvelope {
+			if !rawEnvelope {
 				if data, hasData := obj["data"]; hasData && data != nil {
 					if st == "warning" {
 						return map[string]any{
@@ -176,6 +177,21 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query map[stri
 
 // DoRaw sends an HTTP request with automatic single-retry on 401 token refresh.
 func (c *Client) DoRaw(ctx context.Context, method, path string, query map[string]string, body []byte, contentType string, opts RequestOptions) (int, http.Header, []byte, error) {
+	payload := requestBody{contentType: contentType, length: int64(len(body))}
+	if body != nil {
+		payload.newReader = func() io.Reader { return bytes.NewReader(body) }
+	}
+	return c.doRaw(ctx, method, path, query, payload, opts)
+}
+
+// Each authentication attempt reads the payload from the start.
+type requestBody struct {
+	contentType string
+	length      int64
+	newReader   func() io.Reader
+}
+
+func (c *Client) doRaw(ctx context.Context, method, path string, query map[string]string, body requestBody, opts RequestOptions) (int, http.Header, []byte, error) {
 	target := c.Target()
 	if target.Quart {
 		legacy, ok := quartReads[path]
@@ -199,15 +215,16 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 
 	for attempt := 0; attempt < 2; attempt++ {
 		var reader io.Reader
-		if body != nil {
-			reader = bytes.NewReader(body)
+		if body.newReader != nil {
+			reader = body.newReader()
 		}
 		req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
 		if err != nil {
 			return 0, nil, nil, err
 		}
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
+		req.ContentLength = body.length
+		if body.contentType != "" {
+			req.Header.Set("Content-Type", body.contentType)
 		}
 		for k, v := range opts.Headers {
 			req.Header.Set(k, v)
@@ -240,64 +257,6 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 	}
 
 	return 0, nil, nil, fmt.Errorf("request %s %s exhausted retries", method, path)
-}
-
-// UploadFile uploads a local file using multipart/form-data.
-func (c *Client) UploadFile(ctx context.Context, path, fieldName, filePath string, extraFields map[string]string) (any, error) {
-	if fieldName == "" {
-		fieldName = "file"
-	}
-	f, err := os.Open(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("open upload file %s: %w", filePath, err)
-	}
-	defer f.Close()
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile(fieldName, filepath.Base(filePath))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := io.Copy(part, f); err != nil {
-		return nil, err
-	}
-	for k, v := range extraFields {
-		if err := mw.WriteField(k, v); err != nil {
-			return nil, err
-		}
-	}
-	if err := mw.Close(); err != nil {
-		return nil, err
-	}
-
-	status, _, raw, err := c.DoRaw(ctx, http.MethodPost, path, nil, buf.Bytes(), mw.FormDataContentType(), RequestOptions{
-		Timeout: 120 * time.Second,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	var decoded any
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &decoded); err != nil {
-		if status >= 400 {
-			return nil, &APIError{StatusCode: status, Message: strings.TrimSpace(string(raw)), Path: path}
-		}
-		return string(raw), nil
-	}
-	if obj, ok := decoded.(map[string]any); ok {
-		if st, _ := obj["status"].(string); st == "error" || status >= 400 {
-			msg, _ := obj["message"].(string)
-			if msg == "" {
-				msg = http.StatusText(status)
-			}
-			return nil, &APIError{StatusCode: status, Message: msg, Data: obj["data"], Path: path}
-		}
-		if data, exists := obj["data"]; exists && data != nil {
-			return data, nil
-		}
-	}
-	return decoded, nil
 }
 
 // Download fetches binary content (for example diagnostic ZIP exports).

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Astrhub/astrbot-mcp-go/internal/auth"
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 	"github.com/Astrhub/astrbot-mcp-go/internal/client"
 	"github.com/Astrhub/astrbot-mcp-go/internal/engine"
@@ -17,24 +19,45 @@ import (
 
 func registerChat(cat *engine.Catalog, d *Deps) {
 	cat.Register(engine.ToolDef{
+		Name:            "upload_file",
+		Category:        "chat",
+		Summary:         "Upload a local file and return its attachment_id, type and filename for WebChat or IM (上传本地文件，获取附件 ID).",
+		MinMode:         capability.ModeFull,
+		Risk:            engine.RiskSafeWrite,
+		Keywords:        []string{"attachment", "upload", "file", "image", "文件", "上传", "附件"},
+		RequiresBackend: true,
+		InputSchema: engine.ObjectSchema(map[string]any{
+			"file_path": map[string]any{"type": "string", "description": "Path to a file on the MCP server host."},
+		}, []string{"file_path"}),
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			return d.uploadAttachment(ctx, engine.ArgString(args, "file_path", ""))
+		},
+	})
+
+	cat.Register(engine.ToolDef{
 		Name:            "chat_with_astrbot",
 		Category:        "chat",
-		Summary:         "Send a message or plugin command through AstrBot WebChat SSE (/api/v1/chat) and return aggregated reply text, reasoning, tool calls, and attachments (通过 WebChat 触发对话或测试插件指令).",
+		Summary:         "Send text, a command or message parts through WebChat SSE and return reply text, reasoning, tool calls and attachments (通过 WebChat 发送多段消息、附件或插件指令).",
 		MinMode:         capability.ModeDev,
 		Risk:            engine.RiskSafeWrite,
 		Aliases:         []string{"chat", "send-chat", "trigger-reply", "test-command"},
 		Keywords:        []string{"chat", "webchat", "sse", "message", "command", "reply", "plugin"},
 		RequiresBackend: true,
 		InputSchema: engine.ObjectSchema(map[string]any{
-			"message":          map[string]any{"type": "string", "description": "Text or command to send to AstrBot (for example '/help')."},
+			"message":          messageSchema(),
+			"username":         map[string]any{"type": "string", "description": "WebChat sender and session owner, required with API Key authentication."},
 			"session_id":       map[string]any{"type": "string", "description": "Optional existing WebChat session ID; a new session is created automatically when omitted."},
 			"config_id":        map[string]any{"type": "string", "description": "Optional config profile ID."},
 			"platform_id":      map[string]any{"type": "string", "description": "Optional platform ID (default webchat)."},
 			"enable_streaming": map[string]any{"type": "boolean", "description": "Enable streaming chunks (default true)."},
 			"timeout_sec":      map[string]any{"type": "integer", "description": "Maximum seconds to wait for reply completion (default 90)."},
 		}, []string{"message"}),
+		Validate: d.validateChat,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			msg := engine.ArgString(args, "message", "")
+			msg, err := d.prepareMessage(ctx, args)
+			if err != nil {
+				return nil, err
+			}
 			sessionID := engine.ArgString(args, "session_id", "")
 			platformID := engine.ArgString(args, "platform_id", "webchat")
 			timeoutSec := engine.ArgInt(args, "timeout_sec", 90)
@@ -45,22 +68,25 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 				timeoutSec = 300
 			}
 
-			if sessionID == "" {
-				created, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/chat/sessions/new", map[string]string{
-					"platform_id": platformID,
-				}, nil, client.RequestOptions{})
-				if err == nil {
-					if m, ok := created.(map[string]any); ok {
-						if sid, ok := m["session_id"].(string); ok && sid != "" {
-							sessionID = sid
-						}
-					}
-				}
-			}
-
 			payload := map[string]any{
 				"message":          msg,
 				"enable_streaming": engine.ArgBool(args, "enable_streaming", true),
+			}
+			// API keys create the session in /chat under the caller's username.
+			if d.usesAPIKey() {
+				payload["username"] = engine.ArgString(args, "username", "")
+			} else if sessionID == "" {
+				created, err := d.Client.DoJSON(ctx, http.MethodGet, "/api/v1/chat/sessions/new", map[string]string{
+					"platform_id": platformID,
+				}, nil, client.RequestOptions{})
+				if err != nil {
+					return nil, fmt.Errorf("create WebChat session: %w", err)
+				}
+				session, _ := created.(map[string]any)
+				sessionID = engine.ArgString(session, "session_id", "")
+				if sessionID == "" {
+					return nil, fmt.Errorf("create WebChat session: missing session_id")
+				}
 			}
 			if sessionID != "" {
 				payload["session_id"] = sessionID
@@ -87,7 +113,7 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 				completed    bool
 			)
 
-			err := d.Client.StreamSSE(streamCtx, http.MethodPost, "/api/v1/chat", nil, payload, nil, func(ev client.SSEEvent) bool {
+			err = d.Client.StreamSSE(streamCtx, http.MethodPost, "/api/v1/chat", nil, payload, nil, func(ev client.SSEEvent) bool {
 				eventCount++
 				var frame map[string]any
 				if err := json.Unmarshal([]byte(ev.Data), &frame); err != nil {
@@ -295,7 +321,7 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 	cat.Register(engine.ToolDef{
 		Name:            "send_im_message",
 		Category:        "chat",
-		Summary:         "Proactively push a message to an IM session identified by UMO (向指定 UMO 主动推送 IM 消息).",
+		Summary:         "Push text or message parts to an IM session identified by UMO (向指定 UMO 推送 IM 文本、多段消息或附件).",
 		MinMode:         capability.ModeFull,
 		Risk:            engine.RiskSafeWrite,
 		Aliases:         []string{"push-im", "im-message"},
@@ -303,13 +329,30 @@ func registerChat(cat *engine.Catalog, d *Deps) {
 		RequiresBackend: true,
 		InputSchema: engine.ObjectSchema(map[string]any{
 			"umo":     map[string]any{"type": "string", "description": "Target Unified Message Origin (UMO), e.g. platform:GroupMessage:123456."},
-			"message": map[string]any{"type": "string", "description": "Text content to send."},
+			"message": messageSchema(),
 		}, []string{"umo", "message"}),
+		Validate: d.validateMessage,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			msg, err := d.prepareMessage(ctx, args)
+			if err != nil {
+				return nil, err
+			}
 			return d.Client.DoJSON(ctx, http.MethodPost, "/api/v1/im/messages", nil, map[string]any{
 				"umo":     engine.ArgString(args, "umo", ""),
-				"message": engine.ArgString(args, "message", ""),
+				"message": msg,
 			}, client.RequestOptions{})
 		},
 	})
+}
+
+func (d *Deps) usesAPIKey() bool {
+	manager := d.Client.Target().Auth
+	return manager != nil && manager.Status().Mode == auth.ModeAPIKey
+}
+
+func (d *Deps) validateChat(args map[string]any) error {
+	if d.usesAPIKey() && engine.ArgString(args, "username", "") == "" {
+		return fmt.Errorf("username is required for WebChat with an API Key")
+	}
+	return d.validateMessage(args)
 }
