@@ -25,6 +25,9 @@ type FileUpload struct {
 
 // UploadFile replays the same multipart bytes across redirects and authentication refreshes.
 func (c *Client) UploadFile(ctx context.Context, method, path string, query map[string]string, upload FileUpload) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	info, err := os.Stat(upload.Path)
 	if err != nil {
 		return nil, fmt.Errorf("stat upload file: %w", err)
@@ -38,7 +41,7 @@ func (c *Client) UploadFile(ctx context.Context, method, path string, query map[
 	}
 	defer cleanupUpload(snapshot, os.Stderr)
 
-	body, err := upload.multipartBody(snapshot, info.Size())
+	body, err := upload.multipartBody(ctx, snapshot, info.Size())
 	if err != nil {
 		return nil, fmt.Errorf("prepare multipart upload: %w", err)
 	}
@@ -61,7 +64,19 @@ func cleanupUpload(snapshot *os.File, warnings io.Writer) {
 	}
 }
 
-func (upload FileUpload) multipartBody(snapshot *os.File, size int64) (requestBody, error) {
+type uploadReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r uploadReader) Read(buf []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(buf)
+}
+
+func (upload FileUpload) multipartBody(ctx context.Context, snapshot *os.File, size int64) (requestBody, error) {
 	if upload.FieldName == "" {
 		upload.FieldName = "file"
 	}
@@ -106,7 +121,7 @@ func (upload FileUpload) multipartBody(snapshot *os.File, size int64) (requestBo
 	if err != nil {
 		return requestBody{}, err
 	}
-	if _, err := io.CopyN(part, file, size); err != nil {
+	if _, err := io.CopyN(part, uploadReader{ctx: ctx, source: file}, size); err != nil {
 		return requestBody{}, fmt.Errorf("copy upload file: %w", err)
 	}
 	if err := writer.Close(); err != nil {

@@ -75,6 +75,25 @@ func TestUploadRedirects(t *testing.T) {
 	}
 }
 
+func TestUploadCancellationStopsSnapshot(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	source := strings.NewReader("firstsecond")
+	reader := uploadReader{ctx: ctx, source: source}
+	var buf [5]byte
+	if _, err := io.ReadFull(reader, buf[:]); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := io.Copy(io.Discard, reader); !errors.Is(err, context.Canceled) || source.Len() != len("second") {
+		t.Fatalf("read past cancellation: remaining=%d err=%v", source.Len(), err)
+	}
+	api := New("", time.Second, nil)
+	if _, err := api.UploadFile(ctx, http.MethodPost, "/api/v1/file", nil, FileUpload{Path: "missing"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation before opening the file, got %v", err)
+	}
+}
+
 func TestUploadRemovedSnapshotPreservesSuccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows cannot unlink the open snapshot")
