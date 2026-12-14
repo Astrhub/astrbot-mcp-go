@@ -208,6 +208,59 @@ Managed/Hosted 可用 `get_logs(source: "file")` 搜索当前日志和保留的 
 
 文件查询会跳过时间窗内超过 8 MiB 的整条记录，继续检索后续记录。`skipped_oversize` 是跳过的记录数；非零时 `complete: false`，`matched_count` 只统计已检查的匹配项。`complete` 表示扫描是否完整，与返回正文的 `output_limited` 分开。
 
+### 发送消息和上传附件
+
+`chat_with_astrbot` 和 `send_im_message` 的 `message` 既接受原来的纯文本或命令，也接受按发送顺序排列的消息段数组。WebChat 需要 `dev` 或 `full` 档，使用 API Key 时还要传入会话所属的 `username`。主动推送 IM 消息和读取本地文件上传都需要 `full` 档。
+
+使用 Dashboard 登录时，如果省略 `session_id`，MCP 会先创建 WebChat 会话，成功后再上传附件。如果上传或发送失败，错误结果会保留已知的 `session_id`，重试时可以继续使用这个会话。如果实例缺少创建会话的接口，可以传入已有的 `session_id`。使用 API Key 时，AstrBot 会在处理聊天请求时按 `username` 创建新会话。
+
+下面的 `call_tool` 请求会把 MCP 所在机器上的图片上传到当前 AstrBot 实例，再把文字和图片作为一条 IM 消息发给指定的 `umo`。
+
+```json
+{
+  "name": "send_im_message",
+  "arguments": {
+    "umo": "example:GroupMessage:123456",
+    "message": [
+      {"type": "plain", "text": "本次测试的截图"},
+      {"type": "image", "local_path": "/tmp/screenshot.png"}
+    ]
+  }
+}
+```
+
+如果要重复使用附件，可以先调用 `upload_file(file_path)`，再把返回的 `attachment_id` 填入消息段。下面的 WebChat 请求引用了一条消息，并附上已经上传的文件。
+
+```json
+{
+  "name": "chat_with_astrbot",
+  "arguments": {
+    "username": "tester",
+    "session_id": "session-1",
+    "message": [
+      {"type": "reply", "message_id": "123", "selected_text": "测试结果"},
+      {"type": "plain", "text": "请总结这份报告。"},
+      {"type": "file", "attachment_id": "attachment-1", "filename": "报告.pdf"}
+    ]
+  }
+}
+```
+
+- `image`、`record`、`video` 和 `file` 每段都要在 `attachment_id` 和 `local_path` 中选一个。AstrBot 根据上传文件的 MIME 类型确定附件类型。使用 API Key 上传时需要 `file` 权限。
+- `reply` 需要 `message_id`，还要搭配至少一个其他类型的消息段。`button_interaction` 需要 AstrBot 4.29.4 或更高版本，必填 `callback_data`，可选 `source_message_id`。MCP 会把其他段类型和扩展字段原样交给实例处理。
+- `upload_file` 和 `local_path` 优先使用 `POST /api/v1/file`。如果实例规范只提供兼容的 `POST /api/v1/files`，MCP 就使用该接口。两个接口都不可用时，仍可发送文本和已有附件。
+- AstrBot 4.29.0-beta.2 之前会覆盖同名附件。使用 `upload_file`、`local_path` 或通过 `call_openapi` 向 `/api/v1/file`、`/api/v1/files` 上传时，MCP 会给这些版本的附件加上唯一前缀。4.26.5 起可以用 `filename` 指定显示名，更早的版本会显示带前缀的存储名。
+
+如果后续上传或消息发送失败，返回结果中的 `uploaded_attachments` 会列出本次已经上传的附件。每项包含从 0 开始的消息段下标 `part_index` 和 `attachment_id`。WebChat 回复流报错或提前结束时也会返回这些回执。
+
+重试前请确认连接的是原来的 AstrBot 实例。在同一实例上可以把对应段的 `local_path` 换成 `attachment_id`，避免重复上传。如果切换了实例，请在新实例上重新上传文件，并使用新实例的会话 ID。
+
+MCP 会先把上传表单写入系统临时目录。并发上传时，临时目录需要容纳这些请求的全部文件和表单字段，MCP 没有单独限制临时文件的总大小。认证刷新后，或收到保留请求方法的同源 307、308 重定向时，MCP 会重发相同的内容。如果上传接口返回 301、302、303 或跨站重定向，MCP 会停止上传并报错。
+
+请求结束后，MCP 会删除临时文件。如果清理失败，MCP 会把警告写到标准错误输出，并保留远端返回的上传结果。
+
+要直接调用上传接口，可在 `call_openapi` 中使用 `POST`、`PUT` 或 `PATCH`，传入 `file_path` 和可选的 `file_field`（默认 `file`）。`form_fields` 用于补充字符串表单字段，不能同时传 JSON `body`。每次请求上传一个文件。如果实例支持分片接口，可用 `file_field: "chunk"` 和 `form_fields` 中的 `upload_id`、`chunk_index` 上传准备好的分片。
+
 ## CLI 子命令
 
 - `astrbot-mcp [flags]`：以 stdio 模式启动 MCP Server。

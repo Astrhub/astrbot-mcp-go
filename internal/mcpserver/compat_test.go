@@ -57,6 +57,11 @@ func TestAttachQuartRequiresVerifiedLegacyVersion(t *testing.T) {
 			if _, err := rt.callTool(ctx, "get_system_stats", nil); err != nil {
 				t.Fatal(err)
 			}
+			for _, name := range []string{"chat_with_astrbot", "send_im_message", "upload_file", "call_openapi"} {
+				if rt.current().api.Target().ToolChecks[name] == "" {
+					t.Errorf("Quart advertised unsupported tool %s", name)
+				}
+			}
 			if hits := rt.current().catalog.Search("list_agent_configs", "", rt.Gate, true, 50, false, false); hits.MatchedCount != 0 {
 				for _, hit := range hits.Results {
 					if hit.Name == "list_agent_configs" {

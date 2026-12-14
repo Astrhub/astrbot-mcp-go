@@ -65,6 +65,10 @@ var fastAPIRoutes = map[string][]string{
 
 // Actions are independently discoverable, but all routes for a selected action must exist.
 var fastAPIActions = map[string]map[string][]string{
+	"upload_file": {
+		"file":  {"POST /file"},
+		"files": {"POST /files"},
+	},
 	"reload_plugin": {
 		"loaded": {"POST /plugins/{plugin_id}/reload"},
 		"failed": {"POST /plugins/failed/{plugin_id}/reload"},
@@ -110,6 +114,7 @@ var fastAPIActions = map[string]map[string][]string{
 }
 
 var suppliedQueries = map[string][]string{
+	"GET /chat/sessions/new":               {"platform_id"},
 	"GET /sessions/overrides":              {"umo"},
 	"GET /personas/by-id":                  {"persona_id"},
 	"DELETE /mcp/servers/by-name":          {"server_name"},
@@ -147,6 +152,17 @@ func FastAPIChecks(ops map[string][]string, processOutput bool) (map[string]stri
 			slices.Sort(reasons)
 			checks[name] = strings.Join(reasons, "; ")
 		}
+	}
+	if reason := checks["upload_file"]; reason != "" {
+		for _, name := range []string{"chat_with_astrbot", "send_im_message"} {
+			unavailable[name] = map[string]string{"local_path": reason}
+		}
+	}
+	if reason := missingContract(ops, []string{"GET /chat/sessions/new"}); reason != "" {
+		if unavailable["chat_with_astrbot"] == nil {
+			unavailable["chat_with_astrbot"] = make(map[string]string)
+		}
+		unavailable["chat_with_astrbot"]["new_dashboard_session"] = reason
 	}
 	// Live capture extends the history window; by itself it cannot serve get_logs.
 	checks["get_logs"] = unavailable["get_logs"]["history"]

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
@@ -32,6 +33,7 @@ type ToolDef struct {
 	Keywords        []string
 	RequiresBackend bool
 	InputSchema     map[string]any
+	Validate        func(args map[string]any) error
 	Handler         func(ctx context.Context, args map[string]any) (any, error)
 }
 
@@ -185,7 +187,7 @@ func (c *Catalog) Call(
 	return def.Handler(ctx, args)
 }
 
-// ValidateArgs checks required keys, basic JSON Schema types, and enums.
+// ValidateArgs checks the schema and tool-specific constraints before loading a backend.
 func ValidateArgs(def ToolDef, args map[string]any) error {
 	schema := def.InputSchema
 	if schema == nil {
@@ -244,6 +246,11 @@ func ValidateArgs(def ToolDef, args map[string]any) error {
 			}
 		}
 	}
+	if def.Validate != nil {
+		if err := def.Validate(args); err != nil {
+			return &ValidationError{Tool: def.Name, Message: err.Error(), InputSchema: schema}
+		}
+	}
 	return nil
 }
 
@@ -262,8 +269,8 @@ func matchesJSONType(val any, expected string) bool {
 		case float64:
 			return math.Trunc(n) == n
 		case json.Number:
-			_, err := n.Int64()
-			return err == nil
+			_, ok := JSONInteger(n)
+			return ok
 		default:
 			return false
 		}
@@ -328,6 +335,43 @@ func ArgString(args map[string]any, key, fallback string) string {
 	return fallback
 }
 
+// JSONInteger accepts integral decimals and exponents without rounding fractional values.
+func JSONInteger(n json.Number) (int, bool) {
+	raw := n.String()
+	if !strings.ContainsAny(raw, ".eE") {
+		value, err := strconv.Atoi(raw)
+		return value, err == nil
+	}
+
+	// Work on decimal digits so the exponent cannot force a large allocation.
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(raw), "e")
+	mantissa, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return 0, true
+	}
+	power := 0
+	if hasExponent {
+		var err error
+		power, err = strconv.Atoi(exponent)
+		if err != nil || power < -len(whole) || power > len(fraction)+19 {
+			return 0, false
+		}
+	}
+	significant := strings.TrimRight(digits, "0")
+	width := len(digits) + power - len(fraction)
+	if width < len(significant) || width > 19 {
+		return 0, false
+	}
+	integer := significant + strings.Repeat("0", width-len(significant))
+	if negative {
+		integer = "-" + integer
+	}
+	value, err := strconv.Atoi(integer)
+	return value, err == nil
+}
+
 // ArgInt reads an optional integer argument.
 func ArgInt(args map[string]any, key string, fallback int) int {
 	v, ok := args[key]
@@ -342,8 +386,8 @@ func ArgInt(args map[string]any, key string, fallback int) int {
 	case float64:
 		return int(n)
 	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return int(i)
+		if i, ok := JSONInteger(n); ok {
+			return i
 		}
 	}
 	return fallback

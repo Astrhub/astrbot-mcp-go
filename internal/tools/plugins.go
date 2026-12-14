@@ -295,8 +295,9 @@ func registerPlugins(cat *engine.Catalog, d *Deps) {
 				if err := d.requireAction("install_plugin", "upload"); err != nil {
 					return nil, err
 				}
-				return d.Client.UploadFile(ctx, "/api/v1/plugins/install/upload", "file", zipPath, map[string]string{
-					"ignore_version_check": fmt.Sprintf("%t", ignoreVer),
+				return d.Client.UploadFile(ctx, http.MethodPost, "/api/v1/plugins/install/upload", nil, client.FileUpload{
+					Path:   zipPath,
+					Fields: map[string]string{"ignore_version_check": fmt.Sprintf("%t", ignoreVer)},
 				})
 			}
 			if dlURL := engine.ArgString(args, "download_url", ""); dlURL != "" {

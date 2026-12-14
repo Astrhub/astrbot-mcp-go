@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -75,22 +76,26 @@ func registerOpenAPI(cat *engine.Catalog, d *Deps) {
 		},
 	})
 
+	callSchema := engine.ObjectSchema(map[string]any{
+		"method":          map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}, "description": "HTTP method."},
+		"path":            map[string]any{"type": "string", "description": "Must start with /api/v1/ (e.g. /api/v1/knowledge-bases)."},
+		"query":           map[string]any{"type": "object", "description": "Optional query string key/value map."},
+		"body":            map[string]any{"type": "object", "description": "Optional JSON request body. Mutually exclusive with file_path."},
+		"file_path":       map[string]any{"type": "string", "description": "Local file on the MCP host for a multipart POST, PUT, or PATCH (full mode)."},
+		"file_field":      map[string]any{"type": "string", "description": "Multipart file field name (default file). Requires file_path."},
+		"form_fields":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Extra multipart text fields. Requires file_path."},
+		"include_secrets": map[string]any{"type": "boolean", "description": "Return unredacted response (requires full mode; default false)."},
+	}, []string{"method", "path"})
 	cat.Register(engine.ToolDef{
 		Name:            "call_openapi",
 		Category:        "openapi",
-		Summary:         "Directly invoke an AstrBot /api/v1/* endpoint (GET/HEAD allowed in audit mode; write methods require full mode) (直调任意 /api/v1 接口).",
+		Summary:         "Invoke an AstrBot /api/v1/* endpoint with JSON or multipart data. GET/HEAD allow audit mode. Writes require full mode (直调 /api/v1 接口或上传文件).",
 		MinMode:         capability.ModeAudit,
 		Risk:            engine.RiskSafeWrite,
 		Aliases:         []string{"raw-api", "http-call", "api-request"},
-		Keywords:        []string{"openapi", "http", "rest", "api", "v1", "call"},
+		Keywords:        []string{"openapi", "http", "rest", "api", "v1", "call", "multipart", "upload"},
 		RequiresBackend: true,
-		InputSchema: engine.ObjectSchema(map[string]any{
-			"method":          map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}, "description": "HTTP method."},
-			"path":            map[string]any{"type": "string", "description": "Must start with /api/v1/ (e.g. /api/v1/knowledge-bases)."},
-			"query":           map[string]any{"type": "object", "description": "Optional query string key/value map."},
-			"body":            map[string]any{"type": "object", "description": "Optional JSON request body."},
-			"include_secrets": map[string]any{"type": "boolean", "description": "Return unredacted response (requires full mode; default false)."},
-		}, []string{"method", "path"}),
+		InputSchema:     callSchema,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			method := strings.ToUpper(engine.ArgString(args, "method", "GET"))
 			path := strings.TrimSpace(engine.ArgString(args, "path", ""))
@@ -111,15 +116,26 @@ func registerOpenAPI(cat *engine.Catalog, d *Deps) {
 
 			query := map[string]string{}
 			for k, v := range engine.ArgMap(args, "query") {
+				if number, ok := v.(json.Number); ok {
+					if i, integral := engine.JSONInteger(number); integral {
+						v = i
+					}
+				}
 				if v != nil {
 					query[k] = fmt.Sprint(v)
 				}
 			}
-			var body any
-			if b, ok := args["body"]; ok && b != nil {
-				body = b
+			var res any
+			var err error
+			if engine.ArgHas(args, "file_path") || engine.ArgHas(args, "file_field") || engine.ArgHas(args, "form_fields") {
+				upload, validationErr := openAPIUpload(method, args)
+				if validationErr != nil {
+					return nil, &engine.ValidationError{Tool: "call_openapi", Message: validationErr.Error(), InputSchema: callSchema}
+				}
+				res, err = d.uploadMultipart(ctx, method, path, query, upload)
+			} else {
+				res, err = d.Client.DoJSON(ctx, method, path, query, args["body"], client.RequestOptions{})
 			}
-			res, err := d.Client.DoJSON(ctx, method, path, query, body, client.RequestOptions{})
 			if err != nil {
 				return nil, err
 			}
@@ -129,4 +145,29 @@ func registerOpenAPI(cat *engine.Catalog, d *Deps) {
 			return res, nil
 		},
 	})
+}
+
+func openAPIUpload(method string, args map[string]any) (client.FileUpload, error) {
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return client.FileUpload{}, fmt.Errorf("multipart uploads require POST, PUT, or PATCH")
+	}
+	if engine.ArgHas(args, "body") {
+		return client.FileUpload{}, fmt.Errorf("body cannot be combined with multipart arguments")
+	}
+	upload := client.FileUpload{
+		Path:      engine.ArgString(args, "file_path", ""),
+		FieldName: engine.ArgString(args, "file_field", "file"),
+		Fields:    map[string]string{},
+	}
+	if upload.Path == "" {
+		return client.FileUpload{}, fmt.Errorf("multipart uploads require a non-empty file_path")
+	}
+	for key, value := range engine.ArgMap(args, "form_fields") {
+		text, ok := value.(string)
+		if !ok {
+			return client.FileUpload{}, fmt.Errorf("form_fields[%q] must be a string", key)
+		}
+		upload.Fields[key] = text
+	}
+	return upload, nil
 }

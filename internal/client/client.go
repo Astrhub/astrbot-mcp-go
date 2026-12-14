@@ -8,11 +8,8 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -62,10 +59,48 @@ func New(baseURL string, timeout time.Duration, authMgr *auth.Manager) *Client {
 		target:  Target{BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Auth: authMgr},
 		timeout: timeout,
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Timeout:       timeout,
+			CheckRedirect: checkRedirect,
 		},
-		streamHTTP: &http.Client{},
+		streamHTTP: &http.Client{CheckRedirect: checkRedirect},
 	}
+}
+
+// Requests carrying messages or files may only be replayed on the original instance.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	first := via[0]
+	if first.Body == nil {
+		return nil
+	}
+	if req.Method != first.Method || req.URL.Scheme != first.URL.Scheme ||
+		!strings.EqualFold(req.URL.Hostname(), first.URL.Hostname()) || effectivePort(req.URL) != effectivePort(first.URL) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch u.Scheme {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
+}
+
+func rejectUnfollowedRedirect(req *http.Request, resp *http.Response, path string) error {
+	if req.Body == nil || resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return nil
+	}
+	resp.Body.Close()
+	return &APIError{StatusCode: resp.StatusCode, Path: path, Message: "request redirect was not followed"}
 }
 
 // BaseURL returns the configured AstrBot base URL.
@@ -96,6 +131,10 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query map[stri
 		return nil, err
 	}
 
+	return decodeResponse(status, raw, path, opts.RawEnvelope)
+}
+
+func decodeResponse(status int, raw []byte, path string, rawEnvelope bool) (any, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		if status >= 400 {
@@ -126,7 +165,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query map[stri
 					Path:       path,
 				}
 			}
-			if !opts.RawEnvelope {
+			if !rawEnvelope {
 				if data, hasData := obj["data"]; hasData && data != nil {
 					if st == "warning" {
 						return map[string]any{
@@ -176,6 +215,21 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query map[stri
 
 // DoRaw sends an HTTP request with automatic single-retry on 401 token refresh.
 func (c *Client) DoRaw(ctx context.Context, method, path string, query map[string]string, body []byte, contentType string, opts RequestOptions) (int, http.Header, []byte, error) {
+	payload := requestBody{contentType: contentType, length: int64(len(body))}
+	if body != nil {
+		payload.newReader = func() io.Reader { return bytes.NewReader(body) }
+	}
+	return c.doRaw(ctx, method, path, query, payload, opts)
+}
+
+// Each authentication attempt reads the payload from the start.
+type requestBody struct {
+	contentType string
+	length      int64
+	newReader   func() io.Reader
+}
+
+func (c *Client) doRaw(ctx context.Context, method, path string, query map[string]string, body requestBody, opts RequestOptions) (int, http.Header, []byte, error) {
 	target := c.Target()
 	if target.Quart {
 		legacy, ok := quartReads[path]
@@ -194,20 +248,27 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 
 	hc := c.httpClient
 	if opts.Timeout > 0 && opts.Timeout != c.timeout {
-		hc = &http.Client{Timeout: opts.Timeout}
+		custom := *hc
+		custom.Timeout = opts.Timeout
+		hc = &custom
 	}
-
 	for attempt := 0; attempt < 2; attempt++ {
 		var reader io.Reader
-		if body != nil {
-			reader = bytes.NewReader(body)
+		if body.newReader != nil {
+			reader = body.newReader()
 		}
 		req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
 		if err != nil {
 			return 0, nil, nil, err
 		}
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
+		req.ContentLength = body.length
+		if body.newReader != nil {
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(body.newReader()), nil
+			}
+		}
+		if body.contentType != "" {
+			req.Header.Set("Content-Type", body.contentType)
 		}
 		for k, v := range opts.Headers {
 			req.Header.Set(k, v)
@@ -225,6 +286,9 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 		if err != nil {
 			return 0, nil, nil, fmt.Errorf("request %s %s failed: %w", method, path, err)
 		}
+		if err := rejectUnfollowedRedirect(req, resp, path); err != nil {
+			return 0, nil, nil, err
+		}
 		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		resp.Body.Close()
 		if readErr != nil {
@@ -240,64 +304,6 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, query map[strin
 	}
 
 	return 0, nil, nil, fmt.Errorf("request %s %s exhausted retries", method, path)
-}
-
-// UploadFile uploads a local file using multipart/form-data.
-func (c *Client) UploadFile(ctx context.Context, path, fieldName, filePath string, extraFields map[string]string) (any, error) {
-	if fieldName == "" {
-		fieldName = "file"
-	}
-	f, err := os.Open(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("open upload file %s: %w", filePath, err)
-	}
-	defer f.Close()
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile(fieldName, filepath.Base(filePath))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := io.Copy(part, f); err != nil {
-		return nil, err
-	}
-	for k, v := range extraFields {
-		if err := mw.WriteField(k, v); err != nil {
-			return nil, err
-		}
-	}
-	if err := mw.Close(); err != nil {
-		return nil, err
-	}
-
-	status, _, raw, err := c.DoRaw(ctx, http.MethodPost, path, nil, buf.Bytes(), mw.FormDataContentType(), RequestOptions{
-		Timeout: 120 * time.Second,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	var decoded any
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &decoded); err != nil {
-		if status >= 400 {
-			return nil, &APIError{StatusCode: status, Message: strings.TrimSpace(string(raw)), Path: path}
-		}
-		return string(raw), nil
-	}
-	if obj, ok := decoded.(map[string]any); ok {
-		if st, _ := obj["status"].(string); st == "error" || status >= 400 {
-			msg, _ := obj["message"].(string)
-			if msg == "" {
-				msg = http.StatusText(status)
-			}
-			return nil, &APIError{StatusCode: status, Message: msg, Data: obj["data"], Path: path}
-		}
-		if data, exists := obj["data"]; exists && data != nil {
-			return data, nil
-		}
-	}
-	return decoded, nil
 }
 
 // Download fetches binary content (for example diagnostic ZIP exports).
@@ -378,6 +384,9 @@ func (c *Client) StreamSSE(ctx context.Context, method, path string, query map[s
 		resp, err := c.streamHTTP.Do(req)
 		if err != nil {
 			return fmt.Errorf("SSE %s %s failed: %w", method, path, err)
+		}
+		if err := rejectUnfollowedRedirect(req, resp, path); err != nil {
+			return err
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && target.Auth != nil {

@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/Astrhub/astrbot-mcp-go/internal/hostd"
 	"github.com/Astrhub/astrbot-mcp-go/internal/openapi"
 	"github.com/Astrhub/astrbot-mcp-go/internal/supervisor"
+	"github.com/Astrhub/astrbot-mcp-go/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -596,7 +598,10 @@ func decodeArgs(req *mcp.CallToolRequest) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 	var args map[string]any
-	if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+	// Preserve numeric message IDs that exceed the precision of float64.
+	decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+	decoder.UseNumber()
+	if err := decoder.Decode(&args); err != nil {
 		return nil, fmt.Errorf("invalid JSON tool arguments: %w", err)
 	}
 	if args == nil {
@@ -634,6 +639,15 @@ func errorResult(err error) *mcp.CallToolResult {
 	if errors.As(err, &unavailable) {
 		payload["tool"] = unavailable.Tool
 		payload["unavailable_reason"] = unavailable.Reason
+	}
+	var messageErr *tools.MessageError
+	if errors.As(err, &messageErr) {
+		if messageErr.SessionID != "" {
+			payload["session_id"] = messageErr.SessionID
+		}
+		if len(messageErr.Uploads) > 0 {
+			payload["uploaded_attachments"] = messageErr.Uploads
+		}
 	}
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {
