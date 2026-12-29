@@ -126,6 +126,52 @@ Windows 将命令末尾的可执行文件路径替换为 `$HOME\.local\bin\astrb
 }
 ```
 
+启动时自动连接（`auto_connect: "eager"`，MCP 启动时立即尝试自动连接）：
+
+```json
+{
+  "mcpServers": {
+    "astrbot": {
+      "command": "/path/to/astrbot-mcp",
+      "env": {
+        "ASTRBOT_URL": "http://127.0.0.1:6185",
+        "ASTRBOT_USERNAME": "admin",
+        "ASTRBOT_PASSWORD": "your-password",
+        "ASTRBOT_AUTO_CONNECT": "eager"
+      }
+    }
+  }
+}
+```
+
+`ASTRBOT_AUTO_CONNECT=eager` 会在 MCP 启动时立即尝试自动连接（默认 `lazy` 则等到首次触发按需连接的业务调用才连接）。启动时没连上只在 stderr 打 `eager startup warning`，MCP 进程不会退出；若本机有匹配的存活 Hosted 守护进程会优先接管 Hosted，不一定走 Attach。
+
+不想在每个客户端重复写 `env` 时，可以把 URL 与策略放到全局配置、凭据放到本地私有配置：
+
+`~/.astrbot-mcp/config.json`：
+
+```json
+{
+  "url": "http://127.0.0.1:6185",
+  "auto_connect": "eager"
+}
+```
+
+`~/.astrbot-mcp/local.json`：
+
+```json
+{
+  "username": "admin",
+  "password": "your-password"
+}
+```
+
+```bash
+chmod 600 ~/.astrbot-mcp/local.json
+```
+
+这样所有未覆盖这些全局项的客户端会话（未被项目配置、环境变量或 CLI 参数覆盖）启动 MCP 时即自动尝试连接（按下方顺序：先 Hosted，其次满足条件的 Managed，最后才是 URL/凭据齐全的 Attach）。显式调用 `connect_astrbot` 时：传了非空 `host_id`/`host_name` 则优先按该 Hosted 选择器连接（找不到不会回退到 `url`）；不传选择器、想先找 Hosted 就直接省略 `url`（不传 `url` 键才会先尝试 Hosted，找不到再走 Attach；只要传了非 `null` 的 `url` 值就会跳过 Hosted 查找——例如传空白字符串也会跳过 Hosted 直接走 Attach，只是目标地址回退用配置里的 `url`）。若希望按需连接而不是启动即连，把 `auto_connect` 改为 `"lazy"` 或省略即可（内置默认 `lazy`）。
+
 ### 4. Hosted 常驻托管（可选）
 
 ```bash
@@ -147,7 +193,40 @@ MCP 调用 `connect_astrbot` 且未显式传 `url` 时，会优先连接唯一�
 5. 项目 `./.astrbot-mcp/config.json`（非敏感项目配置）
 6. 二进制同级 `.astrbot-mcp/{local,config}.json`（便携模式）
 7. 全局 `~/.astrbot-mcp/{local,config}.json`（可用 `ASTRBOT_MCP_HOME` 覆盖）
-8. 内置默认值（`audit` 只读、`manual` 不自动启动、`http://127.0.0.1:6185`）
+8. 内置默认值（`audit` 只读、`auto_start=manual` 不自动拉起本地进程、`auto_connect=lazy` 按需连接、默认 URL `http://127.0.0.1:6185`）
+
+同一目录下先读 `config.json` 再读 `local.json`，两者按字段合并：`local.json` 覆盖它写明的同名字段，不清空 `config.json` 里未重写的字段，也不是整文件替换。因此 `config.json` 放非敏感配置（`url`、`auto_connect`、`capability_mode` 等），`local.json` 放凭据（`username`、`password`、`totp_secret`、`jwt`、`api_key`），并给 `local.json` 设 `chmod 600`。
+
+项目 `.astrbot-mcp` 是从 MCP 进程的 cwd 向上查找的（也可用 `--config-dir` 或 `ASTRBOT_MCP_CONFIG_DIR` 指定配置目录，`ASTRBOT_MCP_HOME` 改全局目录），因此当前项目或上级目录的配置可能覆盖全局 `~/.astrbot-mcp/`。
+
+### auto_connect 与 auto_start
+
+- `auto_connect` 控制 **Attach / Hosted 自动连接**：配置键 `auto_connect`、环境变量 `ASTRBOT_AUTO_CONNECT`、CLI `--auto-connect`，默认 `lazy`。
+- `auto_start` 控制 **Managed 本地进程拉起**：配置键 `auto_start`、环境变量 `ASTRBOT_AUTO_START`、CLI `--auto-start`，默认 `manual`。
+
+| 取值 | `auto_connect`（Attach/Hosted 连接） | `auto_start`（Managed 进程拉起，自动拉起需配置 `astrbot_dir` 或 `astrbot_cmd`） |
+| --- | --- | --- |
+| `manual` | 关闭 Attach/Hosted 自动连接（可显式调用 `connect_astrbot` 等接入） | 不自动拉起本地进程（可显式调用 `start_astrbot`） |
+| `lazy` | MCP 启动时不连接；首次符合条件的后端业务工具调用自动连接（触发条件见下） | 首次触发 `lazy` 流程（`call_tool` 或 `restart_astrbot`）且未连接时自动拉起本地进程 |
+| `eager` | MCP 启动时尝试自动连接（`MaybeEagerStart`） | MCP 启动时立即拉起本地进程（`MaybeEagerStart`） |
+
+两个策略相互独立：例如 `auto_connect="manual"` 只关闭 Attach/Hosted 自动连接，若 `auto_start="lazy"` 且配了 `astrbot_dir`/`astrbot_cmd`，首次触发 `lazy` 流程且需要后端的 `call_tool`（或 `restart_astrbot`）仍会拉起本地 Managed 进程。
+
+`autoConnect` 按以下顺序检查（每一步都要求对应策略等于本次触发档位 `lazy` 或 `eager`）：
+
+1. **Hosted 自动接管**（`auto_connect` 匹配）：按 `astrbot_root`（未配则 `astrbot_dir`，都未配则不限目录）找匹配的存活 Hosted 守护进程。注册表扫描时会静默跳过读不出/格式坏的记录、进程已退出及控制端点 1.5 秒探测超时的守护进程，“存活”指进程在且探测可达。若唯一匹配的守护进程可达但 AstrBot 子进程已停止，会按 Hosted 接入而不重启子进程（`connectHostedRecord` 返回的结果里带 warning，但 eager/lazy 自动连接路径不会把该 warning 透出到 stderr 或工具响应，可通过 `get_instance_status` 的 `hosted_process` 字段查看子进程状态）。只有最终没有任何匹配记录（`ErrNoHosts`）才继续往下走；匹配到多个，或选定某个 Hosted 后接入失败（`ConfigureHosted` 报错，或 AstrBot 运行中鉴权、`/api/v1/stats/start-time` 探测失败），会直接返回错误，不再回退到后面的 Managed 或 Attach（接入后的 `/api/v1/stats/versions` 查询失败会被忽略，不影响建立连接）。
+2. **Managed 拉起**（`auto_start` 匹配且配置了 `astrbot_dir` 或 `astrbot_cmd`）：调用 `startManaged` 拉起本地进程。
+3. **Attach 连接**（`auto_connect` 匹配、`url` 非空且已配置 `jwt`、`api_key` 或 `username`+`password`）：调用 `connectAttach`。
+
+以上都未匹配执行时，`eager` 安静返回 `nil`；`lazy` 返回错误 `no AstrBot instance is active; call start_astrbot or connect_astrbot first`。若某一步实际发起了连接或拉起但失败，会直接返回该错误；在 MCP 启动时的 `eager` 流程中，失败只会在 stderr 打 `eager startup warning`，MCP 进程仍继续运行（保持未连接状态）。
+
+目录业务工具触发 `lazy` 的前提（`call_tool` 与 `tool_exposure="all"` 下的平铺工具都走 `r.callTool`）：未连接时，`Catalog.Call` 先查工具存在性，再依次过 `Gate.Require` 档位检查（例如默认 `audit` 档下需要 `dev` 的工具直接报权限错，不会触发连接）、实例兼容性检查与 `ValidateArgs` 参数校验，全部通过后且工具的 `RequiresBackend` 为 `true` 才调用 `loadCatalog` 走 `autoConnect(ctx, "lazy")`。像 `list_plugins` 这类需要实例后端的工具会触发；`RequiresBackend: false` 的工具（如 `search_openapi`、`get_openapi_endpoint`、`get_logs`）不会触发自动连接，可在未连接状态直接调用。多个并发走到 `loadCatalog` 的 lazy 调用会共用同一次进行中的连接。
+
+`restart_astrbot` 与 `lazy` 的关系：它先要求 `dev` 或 `full` 档位（默认 `audit` 下先被门控拒绝，不会尝试连接），再以显式操作执行（不共用并发 lazy 握手，并会取代进行中的旧握手），未连接时内部调用 `autoConnect(ctx, "lazy")`（固定按 `lazy` 档位，而非 `eager`）。因此 `restart_astrbot` 和未连接时的 `call_tool` 都只有对应策略本身也是 `lazy` 时才会自动执行。若 `auto_connect` 非 `lazy` 且（`auto_start` 也非 `lazy` 或未配置 `astrbot_dir`/`astrbot_cmd`），就会因 `lazy` 档位不匹配报上面的未连接错误，需要显式调用 `connect_astrbot`（或 `start_astrbot`）。
+
+`astrbot-mcp init` 默认在 `config.json` 写入 `auto_start: "manual"` 但不写 `auto_connect`（未配置该键时继承下层/全局配置，均未配置时用内置 `lazy`）；需要固定项目策略时用 `astrbot-mcp init --auto-connect eager` 显式写入。`init` 会在创建目录或写文件前规范化（去首尾空白、转小写）并校验 `--mode`、`--auto-start`、`--auto-connect`，非法取值直接报错退出且不改动已有 `config.json`。注意 `init` 不是更新命令：已有 `config.json` 时，不加 `--force` 会跳过它（即使传了新 flag 也不会更新已有文件）；`--force` 会整份重写 `config.json` 和 `.gitignore`（不动 `local.json`）。另外 `init` 模板默认会写入 `"url": "http://127.0.0.1:6185"`，它同样优先于全局 `url`——若全局配置了非默认 `url`，项目里也要删除或修正 `url` 字段。在配置文件里，`url` 或 `auto_connect` 被省略、设为 `null`、空串或纯空白时都会被加载器忽略（继承下层值）；因此要用文件覆盖下层的 `auto_connect: "eager"`，必须显式写 `"manual"` 等有效值，写空值不会关闭自动连接（而 `init --url ""` 传纯空串会把默认 URL 写进文件）。
+
+`get_instance_status` 只读取当前活动连接，不触发自动连接（已连接时会向当前实例发只读请求核对版本与启动时间）。未连接时返回 `connection_mode: "none"`、`base_url: ""`、`auth.mode: "none"`，这反映当前客户端尚未连接，不代表配置文件缺少 URL 或凭据。`config_sources`（对应 `Config.LoadedSources`）列出分层加载中写入过至少一个字段的全部来源（配置文件路径及 `env` / `cli`），被后续高优先级层覆盖过的来源也会保留，因此不代表每个字段的最终取值来源。也可以在相同 cwd/环境/参数下用只读的 `astrbot-mcp config` 查看合并后的 `url`、`username`、`auto_connect` 等字段（密码、JWT、`api_key` 等密钥不输出），它只加载本地配置，不发起网络连接。
 
 ## 顶层工具与业务目录
 

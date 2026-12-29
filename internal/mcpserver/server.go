@@ -124,9 +124,10 @@ func (r *Runtime) buildInstructions() string {
 	var b strings.Builder
 	b.WriteString("AstrBot MCP (Go) operates AstrBot directly through native FastAPI /api/v1 without any companion plugin.\n")
 	b.WriteString("1. Default capability mode is read-only 'audit' unless configured otherwise. Use set_capability_mode(mode='dev'|'full'|'audit') to hot-switch at runtime unless locked by ASTRBOT_MAX_CAPABILITY_MODE.\n")
-	b.WriteString("2. Managed AstrBot is not auto-started unless configured. Call start_astrbot (for local managed process with passwordless desktop-session JWT) or connect_astrbot (for existing local/remote AstrBot with username/password, TOTP, JWT, or API Key).\n")
+	b.WriteString("2. Connection and process policies are separate: auto_connect (Attach/Hosted auto-connect, default 'lazy') uses 'lazy' to auto-connect on a backend-requiring domain-tool call (via call_tool or flat tool) that passes mode, compatibility and argument checks (not at MCP startup or get_instance_status; restart_astrbot also triggers lazy when in dev/full and disconnected), 'eager' to try auto-connecting at MCP startup (prefers a uniquely matching live Hosted daemon, then Managed if configured, before Attach), and 'manual' to disable automatic connection. auto_start (Managed process auto-launch policy, default 'manual') separately controls automatic local process startup on lazy demand (requires astrbot_dir or astrbot_cmd) or at 'eager' startup; use connect_astrbot or start_astrbot for explicit connection or launch.\n")
 	b.WriteString("3. Use search_tools to discover domain tools across observability, plugins, chat, ops, and openapi, then invoke them with call_tool. To see parameters, search by tool name with top_k=1 or set include_schema=true.\n")
-	b.WriteString("4. Official AstrBot OpenAPI v1 documentation is searchable even before connecting to an instance via call_tool(name='search_openapi') and call_tool(name='get_openapi_endpoint').")
+	b.WriteString("4. Official AstrBot OpenAPI v1 documentation is searchable even before connecting to an instance via call_tool(name='search_openapi') and call_tool(name='get_openapi_endpoint').\n")
+	b.WriteString("5. get_instance_status is read-only and does not auto-connect. When connection_mode=\"none\", base_url is empty and auth.mode=\"none\" even if config files set a URL or credentials; config_sources lists every config layer that applied values (including overridden layers and env/cli), not per-field final origin.")
 	return b.String()
 }
 
@@ -220,7 +221,7 @@ func (r *Runtime) registerTopLevelTools(srv *mcp.Server) {
 
 	srv.AddTool(&mcp.Tool{
 		Name:        "get_instance_status",
-		Description: "Inspect connection mode, base URL, auth status, current capability mode and hard cap, AstrBot version/uptime, and optional managed subprocess output tail (查看实例与 MCP 运行状态).",
+		Description: "Inspect connection mode, base URL, auth status, current capability mode and hard cap, AstrBot version/uptime, and optional managed subprocess output tail; read-only, does not auto-connect. When connection_mode is \"none\", base_url (\"\") and auth.mode (\"none\") reflect the currently disconnected client rather than URL/credentials in config files; config_sources lists every config layer that applied values, including overridden layers (查看实例与 MCP 运行状态：只读当前连接状态，不触发自动连接；connection_mode 为 \"none\" 时 base_url 为空、auth.mode 为 \"none\"，反映当前未连接客户端而非配置文件中的 URL/凭据；config_sources 列出所有写入过值的配置层，含被覆盖的来源).",
 		Annotations: readOnly,
 		InputSchema: engine.ObjectSchema(map[string]any{
 			"include_output_lines": map[string]any{"type": "integer", "description": "Optional number of recent managed stdout/stderr lines to include (default 0)."},

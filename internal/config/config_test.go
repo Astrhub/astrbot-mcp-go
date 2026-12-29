@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,6 +128,122 @@ func TestInitDotDirCreatesSafeGitIgnore(t *testing.T) {
 	}
 	if _, err := os.Stat(res.LocalPath); err != nil {
 		t.Errorf("local.json missing: %v", err)
+	}
+}
+
+func TestInitDotDirAutoConnect(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		globalConfig  string
+		autoConnect   string
+		wantWritten   bool
+		wantFileValue string
+		wantResolved  string
+	}{
+		{name: "default inherit built-in lazy", wantResolved: "lazy"},
+		{name: "default inherit global eager", globalConfig: `{"auto_connect":"eager"}`, wantResolved: "eager"},
+		{name: "blank inherit global manual", globalConfig: `{"auto_connect":"manual"}`, autoConnect: "  ", wantResolved: "manual"},
+		{name: "explicit eager normalized override global manual", globalConfig: `{"auto_connect":"manual"}`, autoConnect: " Eager ", wantWritten: true, wantFileValue: "eager", wantResolved: "eager"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectRoot := t.TempDir()
+			emptyHome := t.TempDir()
+			if tc.globalConfig != "" {
+				writeJSON(t, filepath.Join(emptyHome, "config.json"), tc.globalConfig)
+			}
+			res, err := InitDotDir(InitOptions{
+				TargetRoot:  projectRoot,
+				AutoConnect: tc.autoConnect,
+			})
+			if err != nil {
+				t.Fatalf("InitDotDir failed: %v", err)
+			}
+
+			raw, err := os.ReadFile(res.ConfigPath)
+			if err != nil {
+				t.Fatalf("read config.json: %v", err)
+			}
+			var fc FileConfig
+			if err := json.Unmarshal(raw, &fc); err != nil {
+				t.Fatalf("parse config.json: %v", err)
+			}
+			if !tc.wantWritten {
+				if fc.AutoConnect != nil {
+					t.Errorf("expected auto_connect omitted in config.json, got %q", *fc.AutoConnect)
+				}
+			} else if fc.AutoConnect == nil || *fc.AutoConnect != tc.wantFileValue {
+				t.Errorf("config.json auto_connect = %v, want %q", fc.AutoConnect, tc.wantFileValue)
+			}
+
+			cfg, err := Load(LoadOptions{
+				Cwd:        projectRoot,
+				Executable: filepath.Join(projectRoot, "nonexistent-bin", "astrbot-mcp"),
+				EnvLookup: func(k string) (string, bool) {
+					if k == "ASTRBOT_MCP_HOME" {
+						return emptyHome, true
+					}
+					return "", false
+				},
+			})
+			if err != nil {
+				t.Fatalf("Load failed: %v", err)
+			}
+			if cfg.AutoConnect != tc.wantResolved {
+				t.Errorf("AutoConnect = %q, want %q", cfg.AutoConnect, tc.wantResolved)
+			}
+		})
+	}
+}
+
+func TestInitDotDirRejectsInvalidPoliciesBeforeWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts InitOptions
+	}{
+		{name: "invalid auto_connect", opts: InitOptions{AutoConnect: "eagre"}},
+		{name: "invalid auto_start", opts: InitOptions{AutoStart: "sometimes"}},
+		{name: "invalid mode", opts: InitOptions{Mode: "admin"}},
+	} {
+		t.Run(tc.name+" fresh", func(t *testing.T) {
+			projectRoot := t.TempDir()
+			opts := tc.opts
+			opts.TargetRoot = projectRoot
+			if _, err := InitDotDir(opts); err == nil {
+				t.Fatal("expected error for invalid policy, got nil")
+			}
+			dotDir := filepath.Join(projectRoot, DotDirName)
+			if _, err := os.Stat(filepath.Join(dotDir, "config.json")); !os.IsNotExist(err) {
+				t.Errorf("config.json should not be created on invalid input, stat err = %v", err)
+			}
+			if _, err := os.Stat(dotDir); !os.IsNotExist(err) {
+				t.Errorf("dot dir should not be created on invalid input, stat err = %v", err)
+			}
+		})
+
+		t.Run(tc.name+" force keeps existing", func(t *testing.T) {
+			projectRoot := t.TempDir()
+			existingDot := filepath.Join(projectRoot, DotDirName)
+			if err := os.MkdirAll(existingDot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			existingCfg := filepath.Join(existingDot, "config.json")
+			const original = `{"url":"http://keep-me:6185","auto_connect":"eager"}` + "\n"
+			writeJSON(t, existingCfg, original)
+
+			opts := tc.opts
+			opts.TargetRoot = projectRoot
+			opts.Force = true
+			if _, err := InitDotDir(opts); err == nil {
+				t.Fatal("expected error for invalid policy with Force=true, got nil")
+			}
+			got, err := os.ReadFile(existingCfg)
+			if err != nil {
+				t.Fatalf("read existing config.json: %v", err)
+			}
+			if string(got) != original {
+				t.Errorf("existing config.json modified on invalid input:\n got: %s\nwant: %s", got, original)
+			}
+		})
 	}
 }
 
