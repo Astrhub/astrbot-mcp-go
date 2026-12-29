@@ -170,7 +170,7 @@ Windows 将命令末尾的可执行文件路径替换为 `$HOME\.local\bin\astrb
 chmod 600 ~/.astrbot-mcp/local.json
 ```
 
-这样所有未覆盖这些全局项的客户端会话（未被项目配置、环境变量或 CLI 参数覆盖）启动 MCP 时即自动尝试连接（按下方顺序：先 Hosted，其次满足条件的 Managed，最后才是 URL/凭据齐全的 Attach）。显式调用 `connect_astrbot` 时：传了非空 `host_id`/`host_name` 则优先按该 Hosted 选择器连接（找不到不会回退到 `url`）；不传选择器、想先找 Hosted 就直接省略 `url`（不传 `url` 键才会先尝试 Hosted，找不到再走 Attach；只要传了非 `null` 的 `url` 值就会跳过 Hosted 查找——例如传空白字符串也会跳过 Hosted 直接走 Attach，只是目标地址回退用配置里的 `url`）。若希望按需连接而不是启动即连，把 `auto_connect` 改为 `"lazy"` 或省略即可（内置默认 `lazy`）。
+这样所有未覆盖这些全局项的客户端会话（未被项目配置、环境变量或 CLI 参数覆盖）启动 MCP 时即自动尝试连接（按下方顺序：先 Hosted，其次满足条件的 Managed，最后才是 URL/凭据齐全的 Attach）。显式调用 `connect_astrbot` 时：传了非空 `host_id`/`host_name` 则优先按该 Hosted 选择器连接（找不到不会回退到 `url`）；不传选择器、想先找 Hosted 就直接省略 `url`（不传 `url` 键才会先尝试 Hosted，找不到再走 Attach；只要传了非 `null` 的 `url` 值就会跳过 Hosted 查找——例如传空白字符串也会跳过 Hosted 直接走 Attach，只是目标地址回退用配置里的 `url`）。若希望按需连接而不是启动即连，把实际生效的 `auto_connect` 设为 `"lazy"`。注意“省略该键”只表示继承下层来源：在上面的全局文件里省略且没有其他来源覆盖时会落到内置默认 `"lazy"`；但在项目配置里省略键仍会继承全局的 `"eager"`（也盖不住环境变量里的 `ASTRBOT_AUTO_CONNECT`）。
 
 ### 4. Hosted 常驻托管（可选）
 
