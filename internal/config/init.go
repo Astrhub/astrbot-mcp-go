@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+
+	"github.com/Astrhub/astrbot-mcp-go/internal/capability"
 )
 
 const dotDirGitIgnore = `# Ignore local credentials, binaries, caches, and runtime locks.
@@ -22,12 +25,13 @@ hosts/
 
 // InitOptions configures .astrbot-mcp directory initialization.
 type InitOptions struct {
-	TargetRoot string
-	AstrBotDir string
-	URL        string
-	Mode       string
-	AutoStart  string
-	Force      bool
+	TargetRoot  string
+	AstrBotDir  string
+	URL         string
+	Mode        string
+	AutoStart   string
+	AutoConnect string
+	Force       bool
 }
 
 // InitResult reports created paths and an MCP client snippet.
@@ -40,8 +44,39 @@ type InitResult struct {
 	ClientSnippet map[string]any `json:"mcp_client_snippet"`
 }
 
+func validatePolicy(name, value string) error {
+	switch value {
+	case "manual", "lazy", "eager":
+		return nil
+	default:
+		return fmt.Errorf("invalid %s %q: must be manual, lazy, or eager", name, value)
+	}
+}
+
 // InitDotDir initializes a .astrbot-mcp directory with safe defaults and a self-contained .gitignore.
 func InitDotDir(opts InitOptions) (InitResult, error) {
+	mode := "audit"
+	if strings.TrimSpace(opts.Mode) != "" {
+		m, err := capability.ParseMode(opts.Mode)
+		if err != nil {
+			return InitResult{}, err
+		}
+		mode = string(m)
+	}
+	autoStart := strings.ToLower(strings.TrimSpace(opts.AutoStart))
+	if autoStart == "" {
+		autoStart = "manual"
+	}
+	if err := validatePolicy("auto_start", autoStart); err != nil {
+		return InitResult{}, err
+	}
+	autoConnect := strings.ToLower(strings.TrimSpace(opts.AutoConnect))
+	if autoConnect != "" {
+		if err := validatePolicy("auto_connect", autoConnect); err != nil {
+			return InitResult{}, err
+		}
+	}
+
 	root := opts.TargetRoot
 	if root == "" {
 		wd, err := os.Getwd()
@@ -69,14 +104,6 @@ func InitDotDir(opts InitOptions) (InitResult, error) {
 		return InitResult{}, err
 	}
 
-	mode := opts.Mode
-	if mode == "" {
-		mode = "audit"
-	}
-	autoStart := opts.AutoStart
-	if autoStart == "" {
-		autoStart = "manual"
-	}
 	url := opts.URL
 	if url == "" {
 		url = DefaultURL
@@ -88,6 +115,9 @@ func InitDotDir(opts InitOptions) (InitResult, error) {
 		"url":             url,
 		"host":            DefaultHost,
 		"port":            DefaultPort,
+	}
+	if autoConnect != "" {
+		starter["auto_connect"] = autoConnect
 	}
 	if opts.AstrBotDir != "" {
 		starter["astrbot_dir"] = opts.AstrBotDir

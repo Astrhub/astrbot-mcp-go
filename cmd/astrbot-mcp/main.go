@@ -89,6 +89,7 @@ func runInit(args []string) {
 	fs.StringVar(&opts.URL, "url", config.DefaultURL, "Default AstrBot URL")
 	fs.StringVar(&opts.Mode, "mode", "audit", "Default initial capability mode (audit|dev|full)")
 	fs.StringVar(&opts.AutoStart, "auto-start", "manual", "Default managed auto-start policy (manual|lazy|eager)")
+	fs.StringVar(&opts.AutoConnect, "auto-connect", "", "Optional auto-connect policy written to config.json (manual|lazy|eager; omitted if empty to inherit global/built-in default)")
 	fs.BoolVar(&opts.Force, "force", false, "Overwrite existing config.json and .gitignore")
 	_ = fs.Parse(args)
 
@@ -160,6 +161,8 @@ Common Flags:
   --max-mode <audit|dev|full>    Optional hard capability ceiling
   --auto-start <manual|lazy|eager>
   --auto-connect <manual|lazy|eager>
+                                 Attach/Hosted auto-connect policy (default: lazy)
+                                 lazy=backend-requiring tool call, eager=MCP startup, manual=no auto-connect
   --url <http://...>             Default AstrBot URL for Attach mode
   --dir <path>                   Default AstrBot directory for Managed mode
   --cmd <command>                Custom Managed launch command
